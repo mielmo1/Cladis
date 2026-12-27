@@ -61,6 +61,10 @@ struct Bot {
     bool showOverlay = true;
     bool rightButtons = false;
     bool showPath = false;
+    bool showHitboxes = false;
+    bool hitboxOnDeath = false;  // only draw them after dying
+    bool showTrail = false;      // past player hitboxes
+    bool noDeathEffect = false;
     // customisation
     int flipBefore = 0;         // ticks before the death point to flip (0 = at respawn)
     int flipLength = 0;         // ticks the flip click is held (0 = keep holding)
@@ -85,7 +89,8 @@ struct Bot {
     static Bot& get();
     bool toolsActive() const {
         return noclip || autoclicker || speedhack || stepper || flipOnDeath
-            || autoSwift || straightFly || maintainGravity || extraClicks > 0;
+            || autoSwift || straightFly || maintainGravity || extraClicks > 0
+            || (showHitboxes && !hitboxOnDeath) || showTrail;
     }
     void startRecording();
     void startPlaying();

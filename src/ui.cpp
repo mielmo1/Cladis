@@ -6,6 +6,8 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
 #include <algorithm>
+#include <cmath>
+#include <deque>
 
 using namespace geode::prelude;
 
@@ -91,6 +93,8 @@ namespace {
         auto& f = b.finder;
         sync("overlay", b.showOverlay, save); sync("right-buttons", b.rightButtons, save);
         sync("show-path", b.showPath, save); sync("status", b.showStatus, save);
+        sync("hitboxes", b.showHitboxes, save); sync("hitbox-death", b.hitboxOnDeath, save);
+        sync("trail", b.showTrail, save); sync("no-death-effect", b.noDeathEffect, save);
         sync("frame-fixes", b.frameFixes, save);
         sync("flip-before", b.flipBefore, save); sync("flip-length", b.flipLength, save);
         sync("flip-swift", b.flipSwift, save); sync("flip-both", b.flipBoth, save);
@@ -246,10 +250,10 @@ class BotMenu : public geode::Popup {
         m_menu->setPosition({ 0, 0 });
         m_page->addChild(m_menu, 1);
 
-        char const* tabs[] = { "Bot", "Macros", "Tools", "Clicks", "Finder", "Flip", "Style", "Buttons" };
-        for (int i = 0; i < 8; i++) {
-            auto tab = button(tabs[i], m_tab == i, 88, 26, 255, wrap([this, i] { m_tab = i; }));
-            tab->setPosition({ 58.f, 232.f - i * 28.f });
+        char const* tabs[] = { "Bot", "Macros", "Tools", "Clicks", "Finder", "Flip", "Style", "Buttons", "Visual" };
+        for (int i = 0; i < 9; i++) {
+            auto tab = button(tabs[i], m_tab == i, 88, 23, 255, wrap([this, i] { m_tab = i; }));
+            tab->setPosition({ 58.f, 232.f - i * 25.f });
             m_menu->addChild(tab);
         }
 
@@ -257,10 +261,7 @@ class BotMenu : public geode::Popup {
             add("Record", bot.mode == Mode::Record, 165, 222, 96, [&bot] { bot.startRecording(); });
             add("Play", bot.mode == Mode::Play, 271, 222, 96, [&bot] { bot.startPlaying(); });
             add("Stop", false, 377, 222, 96, [&bot] { bot.stop(); });
-            toggle("Frame Fixes", bot.frameFixes, 0, 182, [&bot] { bot.frameFixes = !bot.frameFixes; });
-            toggle("Flip on Death", bot.flipOnDeath, 1, 182, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
-            toggle("Show Trajectory", bot.showPath, 0, 146, [&bot] { bot.showPath = !bot.showPath; });
-            text("Trajectory = the recorded path ahead", 271, 118, .26f);
+            toggle("Frame Fixes", bot.frameFixes, 0, 172, [&bot] { bot.frameFixes = !bot.frameFixes; });
             auto input = TextInput::create(200.f, "Macro name");
             input->setCommonFilter(CommonFilter::Name);
             input->setString(bot.name);
@@ -376,6 +377,17 @@ class BotMenu : public geode::Popup {
                 }
             }
         }
+        else if (m_tab == 8) {
+            auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
+            toggle("Hitboxes", bot.showHitboxes, 0, 222, [&bot, mark] { bot.showHitboxes = !bot.showHitboxes; mark(); });
+            if (bot.showHitboxes) {
+                toggle("Only On Death", bot.hitboxOnDeath, 1, 222, [&bot, mark] { bot.hitboxOnDeath = !bot.hitboxOnDeath; mark(); });
+            }
+            toggle("Hitbox Trail", bot.showTrail, 0, 188, [&bot, mark] { bot.showTrail = !bot.showTrail; mark(); });
+            toggle("Show Trajectory", bot.showPath, 1, 188, [&bot] { bot.showPath = !bot.showPath; });
+            toggle("No Death Effect", bot.noDeathEffect, 0, 154, [&bot] { bot.noDeathEffect = !bot.noDeathEffect; });
+            text("Trajectory = the recorded path ahead", 271, 120, .26f);
+        }
         else {
             auto& f = bot.finder;
             add("Find Path", f.active, 200, 222, 140, [&bot] { bot.startFinder(); });
@@ -420,6 +432,8 @@ class BotOverlay : public CCNode {
     CCMenu* m_menu = nullptr;
     CCLabelBMFont* m_status = nullptr;
     Ref<CCDrawNode> m_path;
+    std::deque<CCRect> m_trail;
+    int m_trailTick = 0;
     bool m_holding = false;
     std::string m_state;
 
@@ -428,6 +442,7 @@ class BotOverlay : public CCNode {
         auto size = CCDirector::get()->getWinSize();
         m_menu = CCMenu::create();
         m_menu->setPosition({ 0, 0 });
+        m_menu->setHandlerPriority(-500); // above the game's own touch layer
         this->addChild(m_menu);
         m_status = CCLabelBMFont::create("", "chatFont.fnt");
         m_status->setPosition({ size.width / 2, 12 });
@@ -447,6 +462,67 @@ class BotOverlay : public CCNode {
         m_menu->addChild(btn);
     }
 
+    void outline(CCRect const& r, ccColor4F const& color) {
+        CCPoint a { r.getMinX(), r.getMinY() }, b { r.getMaxX(), r.getMinY() };
+        CCPoint c { r.getMaxX(), r.getMaxY() }, d { r.getMinX(), r.getMaxY() };
+        m_path->drawSegment(a, b, .4f, color);
+        m_path->drawSegment(b, c, .4f, color);
+        m_path->drawSegment(c, d, .4f, color);
+        m_path->drawSegment(d, a, .4f, color);
+    }
+
+    // red = hazard, blue = solid, green = orbs, pads and portals
+    void drawHitboxes(PlayLayer* pl) {
+        auto& bot = Bot::get();
+        auto player = pl->m_player1;
+        if (!player) return;
+
+        int tick = static_cast<int>(pl->m_gameState.m_currentProgress);
+        if (tick < m_trailTick || !bot.showTrail) m_trail.clear();
+        m_trailTick = tick;
+        if (bot.showTrail) {
+            m_trail.push_back(player->getObjectRect());
+            if (m_trail.size() > 180) m_trail.pop_front();
+            for (auto const& rect : m_trail) this->outline(rect, ccc4f(1.f, 1.f, 0.f, .5f));
+        }
+
+        if (!bot.showHitboxes || (bot.hitboxOnDeath && !player->m_isDead) || !pl->m_objects) return;
+
+        float x = player->getPositionX();
+        int drawn = 0;
+        for (auto object : CCArrayExt<GameObject*>(pl->m_objects)) {
+            float dx = object->getPositionX() - x;
+            if (dx < -500.f || dx > 800.f) continue;
+            auto type = object->m_objectType;
+            if (type == GameObjectType::Decoration || type == GameObjectType::Modifier
+                || type == GameObjectType::Special || type == GameObjectType::EnterEffectObject) continue;
+
+            auto color = ccc4f(0.f, 1.f, .3f, 1.f);
+            if (type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard)
+                color = ccc4f(1.f, .15f, .15f, 1.f);
+            else if (type == GameObjectType::Solid || type == GameObjectType::Slope)
+                color = ccc4f(.2f, .5f, 1.f, 1.f);
+
+            if (object->m_objectRadius > 0.f) {
+                // saws and other round hazards
+                float radius = object->m_objectRadius * std::abs(object->getScaleX());
+                auto center = object->getPosition();
+                CCPoint last { center.x + radius, center.y };
+                for (int i = 1; i <= 16; i++) {
+                    float angle = i * 6.2831853f / 16;
+                    CCPoint point { center.x + radius * std::cos(angle), center.y + radius * std::sin(angle) };
+                    m_path->drawSegment(last, point, .4f, color);
+                    last = point;
+                }
+            }
+            else this->outline(object->getObjectRect(), color);
+            if (++drawn >= 1200) break; // keep phones responsive
+        }
+        this->outline(player->getObjectRect(), ccc4f(1.f, 1.f, 1.f, 1.f));
+        if (pl->m_gameState.m_isDualMode && pl->m_player2)
+            this->outline(pl->m_player2->getObjectRect(), ccc4f(1.f, 1.f, 1.f, 1.f));
+    }
+
     // the recorded route ahead: purple while holding, white while released
     void drawPath(PlayLayer* pl) {
         auto& bot = Bot::get();
@@ -456,6 +532,7 @@ class BotOverlay : public CCNode {
             pl->m_objectLayer->addChild(m_path, 1000);
         }
         m_path->clear();
+        this->drawHitboxes(pl);
         if (!bot.showPath || bot.finder.active) return;
         float width = bot.pathWidth / 10.f;
         auto color = accent();
@@ -550,6 +627,9 @@ class BotOverlay : public CCNode {
     }
 
 public:
+    // the pause menu sits above us, so stop taking touches while it is open
+    void disableButtons() { m_menu->setEnabled(false); }
+
     static BotOverlay* create() {
         auto ret = new BotOverlay();
         if (ret->init()) { ret->autorelease(); return ret; }
@@ -568,6 +648,9 @@ class $modify(OverlayPlayLayer, PlayLayer) {
 class $modify(BotPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
+        if (auto pl = PlayLayer::get(); pl && pl->m_uiLayer) {
+            if (auto overlay = pl->m_uiLayer->getChildByType<BotOverlay>(0)) overlay->disableButtons();
+        }
         auto menu = CCMenu::create();
         menu->setPosition({ 0, 0 });
         auto btn = button("BOT", false, 46, 28, 255, [] { openBotMenu(); });

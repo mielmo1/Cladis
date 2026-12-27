@@ -2,6 +2,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
+#include <Geode/modify/PlayerObject.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <algorithm>
 #include <unordered_map>
@@ -16,6 +17,7 @@ namespace {
     bool g_flipClick[2] = { true, true }; // alternates click / no click
     bool g_sent[2] = {};              // current jump state per player
     int g_deathTick = 0;
+    int g_lastTick = -1;              // last tick the bot acted on
     int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
     int g_releaseAt = -1;
     bool g_flipWho[2] = {};
@@ -72,8 +74,11 @@ void Bot::startRecording() {
     fixes.clear();
     g_checkpoints.clear();
     assisted = true;
-    if (auto pl = PlayLayer::get()) pl->fullReset();
-    notify("Recording. Use practice mode to keep progress.");
+    if (auto pl = PlayLayer::get()) {
+        pl->fullReset();
+        if (!pl->m_isPracticeMode) pl->togglePracticeMode(true);
+    }
+    notify("Recording in practice mode");
 }
 
 void Bot::startPlaying() {
@@ -82,7 +87,10 @@ void Bot::startPlaying() {
     mode = Mode::Play;
     assisted = true;
     next = 0;
-    if (auto pl = PlayLayer::get()) pl->fullReset();
+    if (auto pl = PlayLayer::get()) {
+        if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
+        pl->fullReset();
+    }
     notify("Playing " + name);
 }
 
@@ -249,7 +257,9 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             return GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         }
         g_tick = currentTick(this);
-        bool alive = m_player1 && !m_player1->m_isDead;
+        // with Click Between Frames/Steps a tick can arrive more than once
+        bool alive = m_player1 && !m_player1->m_isDead && g_tick != g_lastTick;
+        g_lastTick = g_tick;
 
         if (alive && bot.mode == Mode::Record) {
             bot.fixes[g_tick] = { capture(m_player1), capture(m_player2), m_gameState.m_isDualMode };
@@ -387,6 +397,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         g_resync = true;
         g_sent[0] = g_sent[1] = false;
         g_flipAt = g_releaseAt = -1;
+        g_lastTick = -1;
         if (bot.finder.active) {
             bot.finder.replay = !bot.finder.nodes.empty();
             bot.finder.retry = false;
@@ -435,6 +446,11 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
     }
 
+    void delayedResetLevel() {
+        if (Bot::get().finder.active) return; // the search respawns by itself
+        PlayLayer::delayedResetLevel();
+    }
+
     void fullReset() {
         Bot::get().endFinder("Pathfinder stopped by restart");
         PlayLayer::fullReset();
@@ -471,6 +487,13 @@ class $modify(BotPlayLayer, PlayLayer) {
         bot.stepper = false;
         g_checkpoints.clear();
         PlayLayer::onQuit();
+    }
+};
+
+class $modify(BotPlayerObject, PlayerObject) {
+    void playDeathEffect() {
+        if (Bot::get().noDeathEffect) return;
+        PlayerObject::playDeathEffect();
     }
 };
 
