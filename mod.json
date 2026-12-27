@@ -1,0 +1,16 @@
+{
+  "geode": "6.2.0",
+  "gd": { "win": "2.2091", "android": "2.2091" },
+  "version": "v1.0.0",
+  "id": "local.sidebot",
+  "name": "SideBot",
+  "developer": "local",
+  "description": "Macro bot with side buttons for PC and mobile.",
+  "settings": {
+    "key-menu":   { "type": "keybind", "name": "Open Menu",      "default": "B" },
+    "key-record": { "type": "keybind", "name": "Record",         "default": "R" },
+    "key-play":   { "type": "keybind", "name": "Play",           "default": "P" },
+    "key-step":   { "type": "keybind", "name": "Frame Stepper",  "default": "K" },
+    "key-next":   { "type": "keybind", "name": "Step One Frame", "default": "G" }
+  }
+}
