@@ -293,12 +293,20 @@ class BotMenu : public geode::Popup {
                 else bot.send(false, 1, true);
             });
             toggle("Speedhack", bot.speedhack, 1, 188, [&bot] { bot.speedhack = !bot.speedhack; });
-            number("Speed", fmt::format("{:.1f}x", bot.speed), 154,
-                [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
-                [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
-            stepper("Click hold", bot.clickHold, 1, 480, 10, 120, fmt::format("{}t", bot.clickHold));
-            stepper("Click gap", bot.clickRelease, 1, 480, 10, 86, fmt::format("{}t", bot.clickRelease));
-            stepper("Step size", bot.stepSize, 1, 240, 10, 52, fmt::format("{}t", bot.stepSize));
+            float y = 154;
+            auto row = [&y] { float current = y; y -= 34; return current; };
+            if (bot.speedhack) {
+                number("Speed", fmt::format("{:.1f}x", bot.speed), row(),
+                    [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
+                    [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
+            }
+            if (bot.autoclicker) {
+                stepper("Click hold", bot.clickHold, 1, 480, 10, row(), fmt::format("{}t", bot.clickHold));
+                stepper("Click gap", bot.clickRelease, 1, 480, 10, row(), fmt::format("{}t", bot.clickRelease));
+            }
+            if (bot.stepper) {
+                stepper("Step size", bot.stepSize, 1, 240, 10, row(), fmt::format("{}t", bot.stepSize));
+            }
         }
         else if (m_tab == 3) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
@@ -316,37 +324,57 @@ class BotMenu : public geode::Popup {
             number("Extra Clicks", fmt::format("{}", bot.extraClicks), 116,
                 [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); },
                 [&bot, mark] { bot.extraClicks = std::min(50, bot.extraClicks + 1); mark(); });
-            stepper("Fly tolerance", bot.flySense, 1, 50, 5, 82, fmt::format("{:.1f}", bot.flySense / 10.0));
+            if (bot.straightFly) {
+                stepper("Fly tolerance", bot.flySense, 1, 50, 5, 82, fmt::format("{:.1f}", bot.flySense / 10.0));
+            }
         }
         else if (m_tab == 5) {
             auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
             toggle("Flip on Death", bot.flipOnDeath, 0, 222, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
-            toggle("Swift", bot.flipSwift, 1, 222, [&bot] { bot.flipSwift = !bot.flipSwift; });
-            toggle("Both Players", bot.flipBoth, 0, 188, [&bot] { bot.flipBoth = !bot.flipBoth; });
-            stepper("Before death", bot.flipBefore, 0, 960, 12, 150, ticks(bot.flipBefore));
-            stepper("Hold for", bot.flipLength, 0, 960, 12, 116,
-                bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
-            text("Before death 0 = flip at respawn", 271, 82, .26f);
+            if (!bot.flipOnDeath) {
+                text("Turn on to see its settings", 271, 170, .3f);
+            }
+            else {
+                toggle("Swift", bot.flipSwift, 1, 222, [&bot] { bot.flipSwift = !bot.flipSwift; });
+                toggle("Both Players", bot.flipBoth, 0, 188, [&bot] { bot.flipBoth = !bot.flipBoth; });
+                stepper("Before death", bot.flipBefore, 0, 960, 12, 150, ticks(bot.flipBefore));
+                // a swift click releases instantly, so it has no hold time
+                if (!bot.flipSwift) {
+                    stepper("Hold for", bot.flipLength, 0, 960, 12, 116,
+                        bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
+                }
+                text("Before death 0 = flip at respawn", 271, 82, .26f);
+            }
         }
         else if (m_tab == 6) {
             add(fmt::format("Color: {}", ACCENT_NAMES[std::clamp(bot.accent, 0, 5)]).c_str(), true,
                 271, 228, 200, [&bot] { bot.accent = (bot.accent + 1) % 6; });
-            stepper("Button size", bot.buttonSize, 50, 250, 25, 192, fmt::format("{}%", bot.buttonSize));
-            stepper("Opacity", bot.buttonAlpha, 10, 100, 10, 158, fmt::format("{}%", bot.buttonAlpha));
-            stepper("From edge", bot.buttonEdge, 15, 150, 10, 124, fmt::format("{}", bot.buttonEdge));
-            stepper("Up / down", bot.buttonHeight, -120, 120, 10, 90, fmt::format("{}", bot.buttonHeight));
-            stepper("Path length", bot.pathLength, 60, 2400, 120, 56, fmt::format("{}t", bot.pathLength));
-            stepper("Path width", bot.pathWidth, 2, 40, 4, 30, fmt::format("{:.1f}", bot.pathWidth / 10.0));
+            float y = 192;
+            auto row = [&y] { float current = y; y -= 32; return current; };
+            if (bot.showOverlay) {
+                stepper("Button size", bot.buttonSize, 50, 250, 25, row(), fmt::format("{}%", bot.buttonSize));
+                stepper("Opacity", bot.buttonAlpha, 10, 100, 10, row(), fmt::format("{}%", bot.buttonAlpha));
+                stepper("From edge", bot.buttonEdge, 15, 150, 10, row(), fmt::format("{}", bot.buttonEdge));
+                stepper("Up / down", bot.buttonHeight, -120, 120, 10, row(), fmt::format("{}", bot.buttonHeight));
+            }
+            if (bot.showPath) {
+                stepper("Path length", bot.pathLength, 60, 2400, 120, row(), fmt::format("{}t", bot.pathLength));
+                stepper("Path width", bot.pathWidth, 2, 40, 4, row(), fmt::format("{:.1f}", bot.pathWidth / 10.0));
+            }
         }
         else if (m_tab == 7) {
-            char const* names[] = { "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP" };
-            for (int i = 0; i < 7; i++) {
-                toggle(names[i], bot.buttons & (1 << i), i % 2, 222.f - (i / 2) * 34.f,
-                    [&bot, i] { bot.buttons ^= (1 << i); });
+            toggle("All Buttons", bot.showOverlay, 0, 222, [&bot] { bot.showOverlay = !bot.showOverlay; });
+            toggle("Status Text", bot.showStatus, 1, 222, [&bot] { bot.showStatus = !bot.showStatus; });
+            if (bot.showOverlay) {
+                toggle("Right Buttons", bot.rightButtons, 0, 188, [&bot] { bot.rightButtons = !bot.rightButtons; });
+                char const* names[] = { "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP" };
+                // MENU and STEP belong to the right side
+                int count = bot.rightButtons ? 7 : 5;
+                for (int i = 0; i < count; i++) {
+                    toggle(names[i], bot.buttons & (1 << i), i % 2, 154.f - (i / 2) * 34.f,
+                        [&bot, i] { bot.buttons ^= (1 << i); });
+                }
             }
-            toggle("All Buttons", bot.showOverlay, 1, 120, [&bot] { bot.showOverlay = !bot.showOverlay; });
-            toggle("Right Buttons", bot.rightButtons, 0, 84, [&bot] { bot.rightButtons = !bot.rightButtons; });
-            toggle("Status Text", bot.showStatus, 1, 84, [&bot] { bot.showStatus = !bot.showStatus; });
         }
         else {
             auto& f = bot.finder;
