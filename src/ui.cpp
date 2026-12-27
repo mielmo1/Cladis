@@ -70,10 +70,69 @@ std::vector<std::string> Bot::list() {
 }
 
 namespace {
-    CCMenuItemSpriteExtra* button(char const* text, bool active, float scale, geode::Function<void()> fn) {
-        auto spr = ButtonSprite::create(text, "bigFont.fnt", active ? "GJ_button_02.png" : "GJ_button_04.png", .8f);
-        spr->setScale(scale);
-        return CCMenuItemExt::createSpriteExtra(spr, [fn = std::move(fn)](auto) mutable { fn(); });
+    constexpr ccColor4B PANEL  { 27, 27, 36, 255 };
+    constexpr ccColor4B IDLE   { 40, 40, 52, 255 };
+    constexpr ccColor4B ACCENTS[] = {
+        { 124, 92, 255, 255 }, { 40, 140, 255, 255 }, { 30, 170, 110, 255 },
+        { 220, 60, 80, 255 }, { 230, 130, 20, 255 }, { 215, 70, 170, 255 },
+    };
+    constexpr char const* ACCENT_NAMES[] = { "Purple", "Blue", "Green", "Red", "Orange", "Pink" };
+    ccColor4B accent() { return ACCENTS[std::clamp(Bot::get().accent, 0, 5)]; }
+
+    template <class T>
+    void sync(char const* key, T& value, bool save) {
+        if (save) Mod::get()->setSavedValue<T>(key, value);
+        else value = Mod::get()->getSavedValue<T>(key, value);
+    }
+
+    // everything that is remembered between sessions
+    void syncSettings(bool save) {
+        auto& b = Bot::get();
+        auto& f = b.finder;
+        sync("overlay", b.showOverlay, save); sync("right-buttons", b.rightButtons, save);
+        sync("show-path", b.showPath, save); sync("status", b.showStatus, save);
+        sync("frame-fixes", b.frameFixes, save);
+        sync("flip-before", b.flipBefore, save); sync("flip-length", b.flipLength, save);
+        sync("flip-swift", b.flipSwift, save); sync("flip-both", b.flipBoth, save);
+        sync("click-hold", b.clickHold, save); sync("click-release", b.clickRelease, save);
+        sync("speed", b.speed, save); sync("step-size", b.stepSize, save);
+        sync("fly-sense", b.flySense, save);
+        sync("path-length", b.pathLength, save); sync("path-width", b.pathWidth, save);
+        sync("button-size", b.buttonSize, save); sync("button-alpha", b.buttonAlpha, save);
+        sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
+        sync("accent", b.accent, save); sync("buttons", b.buttons, save);
+        sync("lookahead", f.lookahead, save); sync("interval", f.interval, save);
+        sync("search-speed", f.speed, save); sync("auto-widen", f.autoWiden, save);
+    }
+
+    CCLayerColor* box(float w, float h, ccColor4B color) {
+        auto node = CCLayerColor::create(color, w, h);
+        node->ignoreAnchorPointForPosition(false);
+        node->setAnchorPoint({ .5f, .5f });
+        return node;
+    }
+
+    CCLabelBMFont* label(std::string const& s, float x, float y, float scale) {
+        auto l = CCLabelBMFont::create(s.c_str(), "bigFont.fnt");
+        l->setScale(scale);
+        l->setPosition({ x, y });
+        return l;
+    }
+
+    CCMenuItemSpriteExtra* clickable(CCNode* node, geode::Function<void()> fn) {
+        return CCMenuItemExt::createSpriteExtra(node, [fn = std::move(fn)](auto) mutable { fn(); });
+    }
+
+    // flat button used by the window and the in-level overlay
+    CCMenuItemSpriteExtra* button(char const* text, bool active, float w, float h, int alpha, geode::Function<void()> fn) {
+        auto color = active ? accent() : IDLE;
+        color.a = alpha;
+        auto node = box(w, h, color);
+        auto l = label(text, w / 2, h / 2 + 1, .36f * std::max(1.f, h / 28));
+        l->limitLabelWidth(w - 4, l->getScale(), .1f);
+        l->setOpacity(std::min(255, alpha + 40));
+        node->addChild(l);
+        return clickable(node, std::move(fn));
     }
 
     void pauseAndOpen() {
@@ -90,7 +149,11 @@ namespace {
     }
 }
 
-// ---------- PC-style window ----------
+$on_mod(Loaded) {
+    syncSettings(false);
+}
+
+// ---------- menu window ----------
 class BotMenu : public geode::Popup {
     CCNode* m_page = nullptr;
     CCMenu* m_menu = nullptr;
@@ -98,27 +161,80 @@ class BotMenu : public geode::Popup {
     int m_listPage = 0;
 
     bool init() {
-        if (!Popup::init(440.f, 280.f, "GJ_square05.png")) return false;
-        this->setTitle("SideBot.exe");
+        if (!Popup::init(440.f, 280.f, "square02b_001.png")) return false;
+        m_bgSprite->setColor({ 18, 18, 24 });
+        m_bgSprite->setOpacity(245);
+        auto side = box(100, 236, PANEL);
+        side->setPosition({ 58, 130 });
+        m_mainLayer->addChild(side);
+        auto line = box(424, 2, accent());
+        line->setPosition({ 220, 252 });
+        m_mainLayer->addChild(line);
+        m_mainLayer->addChild(label("SideBot", 220, 265, .55f));
         this->rebuild();
         return true;
     }
 
-    void text(std::string const& s, float x, float y, float scale) {
-        auto label = CCLabelBMFont::create(s.c_str(), "chatFont.fnt");
-        label->setScale(scale);
-        label->setPosition({ x, y });
-        m_page->addChild(label);
+    void text(std::string const& s, float x, float y, float scale = .35f) {
+        m_page->addChild(label(s, x, y, scale));
     }
 
-    void add(char const* title, bool active, float x, float y, geode::Function<void()> fn, float scale = .6f) {
-        auto btn = button(title, active, scale, [this, fn = std::move(fn)]() mutable {
+    // runs fn, then redraws next frame so we don't delete the button being clicked
+    geode::Function<void()> wrap(geode::Function<void()> fn) {
+        return [this, fn = std::move(fn)]() mutable {
             fn();
-            // rebuild next frame so we don't delete the button being clicked
+            Bot::get().revision++;
+            syncSettings(true);
             queueInMainThread([self = Ref(this)] { if (self->getParent()) self->rebuild(); });
-        });
+        };
+    }
+
+    void add(char const* title, bool active, float x, float y, float w, geode::Function<void()> fn) {
+        auto btn = button(title, active, w, 28, 255, wrap(std::move(fn)));
         btn->setPosition({ x, y });
         m_menu->addChild(btn);
+    }
+
+    // label on the left, check square on the right
+    void toggle(char const* title, bool on, int column, float y, geode::Function<void()> fn) {
+        auto row = box(150, 30, PANEL);
+        auto name = label(title, 8, 16, .34f);
+        name->setAnchorPoint({ 0, .5f });
+        name->limitLabelWidth(112, .34f, .1f);
+        row->addChild(name);
+        auto check = box(16, 16, on ? accent() : IDLE);
+        check->setPosition({ 136, 15 });
+        row->addChild(check);
+        auto btn = clickable(row, wrap(std::move(fn)));
+        btn->setPosition({ column == 0 ? 192.f : 350.f, y });
+        m_menu->addChild(btn);
+    }
+
+    void number(char const* title, std::string const& value, float y,
+                geode::Function<void()> less, geode::Function<void()> more) {
+        auto row = box(308, 30, PANEL);
+        row->setPosition({ 271, y });
+        m_page->addChild(row);
+        text(title, 200, y);
+        add("-", false, 315, y, 26, std::move(less));
+        text(value, 355, y);
+        add("+", false, 395, y, 26, std::move(more));
+    }
+
+    // number with small and big steps
+    void stepper(char const* title, int& value, int low, int high, int big, float y, std::string const& shown) {
+        auto row = box(308, 30, PANEL);
+        row->setPosition({ 271, y });
+        m_page->addChild(row);
+        text(title, 170, y, .28f);
+        auto change = [&value, low, high](int by) {
+            return [&value, low, high, by] { value = std::clamp(value + by, low, high); };
+        };
+        add("<<", false, 241, y, 24, change(-big));
+        add("-", false, 268, y, 24, change(-1));
+        text(shown, 320, y, .28f);
+        add("+", false, 372, y, 24, change(1));
+        add(">>", false, 399, y, 24, change(big));
     }
 
     void rebuild() {
@@ -130,101 +246,135 @@ class BotMenu : public geode::Popup {
         m_menu->setPosition({ 0, 0 });
         m_page->addChild(m_menu, 1);
 
-        // sidebar tabs
-        char const* tabs[] = { "Record", "Macros", "Tools", "Clicks", "Finder" };
-        for (int i = 0; i < 5; i++) {
-            add(tabs[i], m_tab == i, 52.f, 215.f - i * 40.f, [this, i] { m_tab = i; });
+        char const* tabs[] = { "Bot", "Macros", "Tools", "Clicks", "Finder", "Flip", "Style", "Buttons" };
+        for (int i = 0; i < 8; i++) {
+            auto tab = button(tabs[i], m_tab == i, 88, 26, 255, wrap([this, i] { m_tab = i; }));
+            tab->setPosition({ 58.f, 232.f - i * 28.f });
+            m_menu->addChild(tab);
         }
 
         if (m_tab == 0) {
-            add("Record", bot.mode == Mode::Record, 160, 210, [&bot] { bot.startRecording(); });
-            add("Play", bot.mode == Mode::Play, 260, 210, [&bot] { bot.startPlaying(); });
-            add("Stop", false, 355, 210, [&bot] { bot.stop(); });
-            add("Frame Fixes", bot.frameFixes, 195, 160, [&bot] { bot.frameFixes = !bot.frameFixes; });
-            add("Flip on Death", bot.flipOnDeath, 335, 160, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
-            auto input = TextInput::create(180.f, "Macro name");
+            add("Record", bot.mode == Mode::Record, 165, 222, 96, [&bot] { bot.startRecording(); });
+            add("Play", bot.mode == Mode::Play, 271, 222, 96, [&bot] { bot.startPlaying(); });
+            add("Stop", false, 377, 222, 96, [&bot] { bot.stop(); });
+            toggle("Frame Fixes", bot.frameFixes, 0, 182, [&bot] { bot.frameFixes = !bot.frameFixes; });
+            toggle("Flip on Death", bot.flipOnDeath, 1, 182, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
+            toggle("Show Trajectory", bot.showPath, 0, 146, [&bot] { bot.showPath = !bot.showPath; });
+            text("Trajectory = the recorded path ahead", 271, 118, .26f);
+            auto input = TextInput::create(200.f, "Macro name");
             input->setCommonFilter(CommonFilter::Name);
             input->setString(bot.name);
             input->setCallback([&bot](std::string const& s) { bot.name = s.empty() ? "my macro" : s; });
-            input->setPosition({ 220, 105 });
+            input->setPosition({ 232, 80 });
             m_page->addChild(input);
-            add("Save", false, 365, 105, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
+            add("Save", false, 385, 80, 70, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
         }
         else if (m_tab == 1) {
             auto files = Bot::list();
             int pages = std::max<int>(1, (files.size() + 3) / 4);
             m_listPage = std::clamp(m_listPage, 0, pages - 1);
-            if (files.empty()) text("No saved macros yet", 270, 160, .9f);
+            if (files.empty()) text("No saved macros yet", 271, 160);
             for (int i = 0; i < 4 && m_listPage * 4 + i < (int)files.size(); i++) {
                 auto file = files[m_listPage * 4 + i];
-                add(file.c_str(), file == bot.name, 270, 215.f - i * 35.f, [&bot, file] {
+                add(file.c_str(), file == bot.name, 271, 222.f - i * 34.f, 280, [&bot, file] {
                     notify(bot.load(file) ? "Loaded " + file : "Load failed");
-                }, .5f);
+                });
             }
-            add("<", false, 190, 68, [this] { m_listPage--; });
-            text(fmt::format("{}/{}", m_listPage + 1, pages), 270, 68, .8f);
-            add(">", false, 350, 68, [this] { m_listPage++; });
+            add("<", false, 200, 70, 40, [this] { m_listPage--; });
+            text(fmt::format("{}/{}", m_listPage + 1, pages), 271, 70);
+            add(">", false, 342, 70, 40, [this] { m_listPage++; });
         }
         else if (m_tab == 2) {
-            add("Frame Stepper", bot.stepper, 195, 210, [] { toggleStepper(); });
-            add("Noclip", bot.noclip, 345, 210, [&bot] { bot.noclip = !bot.noclip; });
-            add("Autoclicker", bot.autoclicker, 195, 165, [&bot] {
+            toggle("Frame Stepper", bot.stepper, 0, 222, [] { toggleStepper(); });
+            toggle("Noclip", bot.noclip, 1, 222, [&bot] { bot.noclip = !bot.noclip; });
+            toggle("Autoclicker", bot.autoclicker, 0, 188, [&bot] {
                 bot.autoclicker = !bot.autoclicker;
                 if (bot.autoclicker) bot.assisted = true;
                 else bot.send(false, 1, true);
             });
-            add("Side Buttons", bot.showOverlay, 345, 165, [&bot] { bot.showOverlay = !bot.showOverlay; });
-            add("Speedhack", bot.speedhack, 195, 120, [&bot] { bot.speedhack = !bot.speedhack; });
-            add("-", false, 300, 120, [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); });
-            text(fmt::format("{:.1f}x", bot.speed), 345, 120, .9f);
-            add("+", false, 390, 120, [&bot] { bot.speed = std::min(2.f, bot.speed + .1f); });
+            toggle("Speedhack", bot.speedhack, 1, 188, [&bot] { bot.speedhack = !bot.speedhack; });
+            number("Speed", fmt::format("{:.1f}x", bot.speed), 154,
+                [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
+                [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
+            stepper("Click hold", bot.clickHold, 1, 480, 10, 120, fmt::format("{}t", bot.clickHold));
+            stepper("Click gap", bot.clickRelease, 1, 480, 10, 86, fmt::format("{}t", bot.clickRelease));
+            stepper("Step size", bot.stepSize, 1, 240, 10, 52, fmt::format("{}t", bot.stepSize));
         }
-
         else if (m_tab == 3) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
-            text("Flip on Death:", 165, 215, .8f);
-            add("Swift", bot.flipSwift, 270, 215, [&bot] { bot.flipSwift = !bot.flipSwift; });
-            add("Both", bot.flipBoth, 360, 215, [&bot] { bot.flipBoth = !bot.flipBoth; });
-            add("Auto Swift", bot.autoSwift, 190, 170, [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
-            add("Swift Autoclick", bot.swiftAuto, 340, 170, [&bot] {
+            toggle("Auto Swift", bot.autoSwift, 0, 222, [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
+            toggle("Swift Autoclick", bot.swiftAuto, 1, 222, [&bot] {
                 bot.swiftAuto = !bot.swiftAuto;
                 bot.send(false, 1, true);
             });
-            add("Straight Fly", bot.straightFly, 190, 125, [&bot, mark] {
+            toggle("Straight Fly", bot.straightFly, 0, 188, [&bot, mark] {
                 bot.straightFly = !bot.straightFly; bot.send(false, 1, true); mark();
             });
-            add("Keep Gravity", bot.maintainGravity, 340, 125, [&bot, mark] {
+            toggle("Keep Gravity", bot.maintainGravity, 1, 188, [&bot, mark] {
                 bot.maintainGravity = !bot.maintainGravity; bot.send(false, 1, true); mark();
             });
-            text("Extra Clicks", 175, 75, .8f);
-            add("-", false, 260, 75, [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); });
-            text(fmt::format("{}", bot.extraClicks), 305, 75, .9f);
-            add("+", false, 350, 75, [&bot, mark] { bot.extraClicks = std::min(10, bot.extraClicks + 1); mark(); });
+            number("Extra Clicks", fmt::format("{}", bot.extraClicks), 116,
+                [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); },
+                [&bot, mark] { bot.extraClicks = std::min(50, bot.extraClicks + 1); mark(); });
+            stepper("Fly tolerance", bot.flySense, 1, 50, 5, 82, fmt::format("{:.1f}", bot.flySense / 10.0));
         }
-
+        else if (m_tab == 5) {
+            auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
+            toggle("Flip on Death", bot.flipOnDeath, 0, 222, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
+            toggle("Swift", bot.flipSwift, 1, 222, [&bot] { bot.flipSwift = !bot.flipSwift; });
+            toggle("Both Players", bot.flipBoth, 0, 188, [&bot] { bot.flipBoth = !bot.flipBoth; });
+            stepper("Before death", bot.flipBefore, 0, 960, 12, 150, ticks(bot.flipBefore));
+            stepper("Hold for", bot.flipLength, 0, 960, 12, 116,
+                bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
+            text("Before death 0 = flip at respawn", 271, 82, .26f);
+        }
+        else if (m_tab == 6) {
+            add(fmt::format("Color: {}", ACCENT_NAMES[std::clamp(bot.accent, 0, 5)]).c_str(), true,
+                271, 228, 200, [&bot] { bot.accent = (bot.accent + 1) % 6; });
+            stepper("Button size", bot.buttonSize, 50, 250, 25, 192, fmt::format("{}%", bot.buttonSize));
+            stepper("Opacity", bot.buttonAlpha, 10, 100, 10, 158, fmt::format("{}%", bot.buttonAlpha));
+            stepper("From edge", bot.buttonEdge, 15, 150, 10, 124, fmt::format("{}", bot.buttonEdge));
+            stepper("Up / down", bot.buttonHeight, -120, 120, 10, 90, fmt::format("{}", bot.buttonHeight));
+            stepper("Path length", bot.pathLength, 60, 2400, 120, 56, fmt::format("{}t", bot.pathLength));
+            stepper("Path width", bot.pathWidth, 2, 40, 4, 30, fmt::format("{:.1f}", bot.pathWidth / 10.0));
+        }
+        else if (m_tab == 7) {
+            char const* names[] = { "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP" };
+            for (int i = 0; i < 7; i++) {
+                toggle(names[i], bot.buttons & (1 << i), i % 2, 222.f - (i / 2) * 34.f,
+                    [&bot, i] { bot.buttons ^= (1 << i); });
+            }
+            toggle("All Buttons", bot.showOverlay, 1, 120, [&bot] { bot.showOverlay = !bot.showOverlay; });
+            toggle("Right Buttons", bot.rightButtons, 0, 84, [&bot] { bot.rightButtons = !bot.rightButtons; });
+            toggle("Status Text", bot.showStatus, 1, 84, [&bot] { bot.showStatus = !bot.showStatus; });
+        }
         else {
             auto& f = bot.finder;
-            add("Find Path", f.active, 195, 220, [&bot] { bot.startFinder(); });
-            add("Stop", false, 345, 220, [&bot] { bot.stop(); });
-            auto row = [this](char const* title, int& value, int step, int low, int high, float y) {
-                text(title, 190, y, .8f);
-                add("-", false, 290, y, [&value, step, low] { value = std::max(low, value - step); });
-                text(fmt::format("{}", value), 340, y, .9f);
-                add("+", false, 390, y, [&value, step, high] { value = std::min(high, value + step); });
+            add("Find Path", f.active, 200, 222, 140, [&bot] { bot.startFinder(); });
+            add("Stop", false, 352, 222, 140, [&bot] { bot.stop(); });
+            auto row = [this](char const* title, int& value, int low, int high, float y) {
+                number(title, fmt::format("{}", value), y,
+                    [&value, low] { value = std::max(low, value - 1); },
+                    [&value, high] { value = std::min(high, value + 1); });
             };
-            row("Lookahead (clicks)", f.lookahead, 1, 1, 100, 180);
-            row("Ticks per click", f.interval, 1, 1, 60, 140);
-            row("Search speed", f.speed, 1, 1, 10, 100);
-            add("Auto Widen", f.autoWiden, 270, 60, [&f] { f.autoWiden = !f.autoWiden; });
+            row("Lookahead", f.lookahead, 1, 100, 184);
+            row("Ticks/click", f.interval, 1, 60, 150);
+            row("Search speed", f.speed, 1, 30, 116);
+            toggle("Auto Widen", f.autoWiden, 0, 76, [&f] { f.autoWiden = !f.autoWiden; });
         }
 
-        text(fmt::format("> {} | {} | inputs: {}",
+        text(fmt::format("{}  |  {}  |  {} inputs",
             bot.mode == Mode::Record ? "RECORDING" : bot.mode == Mode::Play ? "PLAYING" : "IDLE",
-            bot.name, bot.inputs.size()), 220, 28, .7f);
+            bot.name, bot.inputs.size()), 271, 8, .22f);
         handleTouchPriority(this);
     }
 
 public:
+    // the menu key also closes it, except on the tab with the name box
+    void keyToggle() {
+        if (m_tab != 0) this->onClose(nullptr);
+    }
+
     static BotMenu* create() {
         auto ret = new BotMenu();
         if (ret->init()) { ret->autorelease(); return ret; }
@@ -237,10 +387,11 @@ void openBotMenu() {
     if (!CCScene::get()->getChildByType<BotMenu>(0)) BotMenu::create()->show();
 }
 
-// ---------- in-level side buttons ----------
+// ---------- in-level buttons and trajectory ----------
 class BotOverlay : public CCNode {
     CCMenu* m_menu = nullptr;
     CCLabelBMFont* m_status = nullptr;
+    Ref<CCDrawNode> m_path;
     bool m_holding = false;
     std::string m_state;
 
@@ -261,10 +412,47 @@ class BotOverlay : public CCNode {
     }
 
     void add(char const* title, bool active, float x, float y, geode::Function<void()> fn) {
-        auto btn = button(title, active, .55f, std::move(fn));
-        btn->setOpacity(170);
+        auto& bot = Bot::get();
+        float scale = bot.buttonSize / 100.f;
+        auto btn = button(title, active, 40 * scale, 22 * scale, bot.buttonAlpha * 255 / 100, std::move(fn));
         btn->setPosition({ x, y });
         m_menu->addChild(btn);
+    }
+
+    // the recorded route ahead: purple while holding, white while released
+    void drawPath(PlayLayer* pl) {
+        auto& bot = Bot::get();
+        if (!m_path) {
+            if (!pl->m_objectLayer) return;
+            m_path = CCDrawNode::create();
+            pl->m_objectLayer->addChild(m_path, 1000);
+        }
+        m_path->clear();
+        if (!bot.showPath || bot.finder.active) return;
+        float width = bot.pathWidth / 10.f;
+        auto color = accent();
+
+        int tick = static_cast<int>(pl->m_gameState.m_currentProgress);
+        size_t next = 0;
+        bool held = false;
+        CCPoint last;
+        bool first = true;
+        int count = 0;
+        for (auto it = bot.fixes.lower_bound(tick); it != bot.fixes.end() && it->first < tick + bot.pathLength; ++it) {
+            while (next < bot.inputs.size() && bot.inputs[next].tick <= it->first) {
+                auto const& in = bot.inputs[next++];
+                if (in.button == 1 && in.p1) held = in.down;
+            }
+            if (count++ % 4) continue;
+            auto point = ccp(it->second.p1.x, it->second.p1.y);
+            if (!first) {
+                m_path->drawSegment(last, point, width,
+                    held ? ccc4f(color.r / 255.f, color.g / 255.f, color.b / 255.f, 1.f)
+                         : ccc4f(1.f, 1.f, 1.f, .8f));
+            }
+            last = point;
+            first = false;
+        }
     }
 
     void refresh(float) {
@@ -275,6 +463,7 @@ class BotOverlay : public CCNode {
             m_holding = false;
             pl->handleButton(false, 1, true);
         }
+        this->drawPath(pl);
         this->setVisible(bot.showOverlay);
         m_menu->setEnabled(bot.showOverlay);
 #ifdef GEODE_IS_DESKTOP
@@ -285,8 +474,10 @@ class BotOverlay : public CCNode {
             ? fmt::format("searching: best {:.1f}%  deaths {}  lookahead {}", f.bestPercent, f.attempts, f.window)
             : fmt::format("tick {}  inputs {}", pl->m_gameState.m_currentProgress, bot.inputs.size());
         m_status->setString(status.c_str());
+        m_status->setVisible(bot.showStatus);
 
-        auto state = fmt::format("{}{}{}{}{}", (int)bot.mode, bot.flipOnDeath, bot.stepper, m_holding, bot.finder.active);
+        auto state = fmt::format("{}{}{}{}{}{}", (int)bot.mode, bot.flipOnDeath, bot.stepper,
+            m_holding, bot.finder.active, bot.revision);
         if (state == m_state) return;
         m_state = state;
         // defer: refresh can be triggered by one of these buttons
@@ -296,23 +487,33 @@ class BotOverlay : public CCNode {
     void build() {
         auto& bot = Bot::get();
         auto size = CCDirector::get()->getWinSize();
-        float left = 34.f, right = size.width - 34.f, mid = size.height / 2;
+        float left = bot.buttonEdge, right = size.width - bot.buttonEdge;
+        float mid = size.height / 2 + bot.buttonHeight;
+        float gap = 26.f * bot.buttonSize / 100.f;
         m_menu->removeAllChildren();
 
-        add("REC", bot.mode == Mode::Record, left, mid + 45, [&bot] { bot.startRecording(); });
-        add("PLAY", bot.mode == Mode::Play, left, mid + 10, [&bot] { bot.startPlaying(); });
-        add("STOP", false, left, mid - 25, [&bot] { bot.stop(); });
-        add("FLIP", bot.flipOnDeath, left, mid - 60, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
-
-        add("PATH", bot.finder.active, left, mid - 95, [&bot] {
+        float y = mid + gap * 2;
+        auto side = [&](int bit, char const* title, bool active, float x, geode::Function<void()> fn) {
+            if (!(bot.buttons & (1 << bit))) return;
+            add(title, active, x, y, std::move(fn));
+            y -= gap;
+        };
+        side(0, "REC", bot.mode == Mode::Record, left, [&bot] { bot.startRecording(); });
+        side(1, "PLAY", bot.mode == Mode::Play, left, [&bot] { bot.startPlaying(); });
+        side(2, "STOP", false, left, [&bot] { bot.stop(); });
+        side(3, "FLIP", bot.flipOnDeath, left, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
+        side(4, "PATH", bot.finder.active, left, [&bot] {
             bot.finder.active ? bot.stop() : bot.startFinder();
         });
 
-        add("MENU", false, right, mid + 45, [] { pauseAndOpen(); });
-        add("STEP", bot.stepper, right, mid + 10, [] { toggleStepper(); });
+        if (bot.rightButtons) {
+            y = mid + gap * 2;
+            side(5, "MENU", false, right, [] { pauseAndOpen(); });
+            side(6, "STEP", bot.stepper, right, [] { toggleStepper(); });
+        }
         if (bot.stepper) {
-            add("NEXT", false, right, mid - 25, [&bot] { bot.stepOnce = true; });
-            add("HOLD", m_holding, right, mid - 60, [this] {
+            add("NEXT", false, right, mid - gap, [&bot] { bot.stepOnce = true; });
+            add("HOLD", m_holding, right, mid - gap * 2, [this] {
                 m_holding = !m_holding;
                 // counts as a real press so it survives respawns and recording
                 if (auto pl = PlayLayer::get()) pl->handleButton(m_holding, 1, true);
@@ -341,7 +542,7 @@ class $modify(BotPauseLayer, PauseLayer) {
         PauseLayer::customSetup();
         auto menu = CCMenu::create();
         menu->setPosition({ 0, 0 });
-        auto btn = button("BOT", false, .7f, [] { openBotMenu(); });
+        auto btn = button("BOT", false, 46, 28, 255, [] { openBotMenu(); });
         btn->setPosition({ 40.f, CCDirector::get()->getWinSize().height - 25.f });
         menu->addChild(btn);
         this->addChild(menu, 20);
@@ -355,7 +556,11 @@ $execute {
             if (down && !repeat && PlayLayer::get() && !CCScene::get()->getChildByType<BotMenu>(0)) fn();
         });
     };
-    bind("key-menu", [] { pauseAndOpen(); });
+    listenForKeybindSettingPresses("key-open", [](Keybind const&, bool down, bool repeat, double) {
+        if (!down || repeat || !PlayLayer::get()) return;
+        if (auto menu = CCScene::get()->getChildByType<BotMenu>(0)) menu->keyToggle();
+        else pauseAndOpen();
+    });
     bind("key-record", [] { auto& b = Bot::get(); b.mode == Mode::Record ? b.stop() : b.startRecording(); });
     bind("key-play", [] { auto& b = Bot::get(); b.mode == Mode::Play ? b.stop() : b.startPlaying(); });
     bind("key-step", [] { toggleStepper(); });

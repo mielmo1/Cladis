@@ -15,6 +15,10 @@ namespace {
     bool g_died[2] = {};              // which players caused the last death
     bool g_flipClick[2] = { true, true }; // alternates click / no click
     bool g_sent[2] = {};              // current jump state per player
+    int g_deathTick = 0;
+    int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
+    int g_releaseAt = -1;
+    bool g_flipWho[2] = {};
 
     struct Snapshot { unsigned int tick; PlayerFix p1, p2; };
     std::unordered_map<CheckpointObject*, Snapshot> g_checkpoints;
@@ -96,7 +100,9 @@ void Bot::startFinder() {
     pl->removeAllCheckpoints();
     auto& f = finder;
     f.nodes.clear();
-    f.dropped = f.best = f.ticks = f.attempts = 0;
+    f.dropped = f.best = f.attempts = 0;
+    f.dead.clear();
+    f.retry = false;
     f.bestPercent = 0;
     f.window = f.lookahead;
     f.replay = false;
@@ -106,47 +112,71 @@ void Bot::startFinder() {
 void Bot::endFinder(std::string const& why) {
     if (!finder.active) return;
     finder.active = false;
+    finder.retry = false;
+    finder.nodes.clear();
+    finder.dead.clear();
     mode = Mode::Idle;
     notify(save() ? why + " (saved as " + name + ")" : why);
 }
 
 namespace {
+    std::string stateKey(PlayLayer* pl, unsigned int tick, bool hold) {
+        auto one = [](PlayerObject* p) {
+            if (!p) return std::string();
+            return fmt::format("{},{},{},{}{}{}{}{}{}{}{}{},{}",
+                std::lround(p->m_position.x), std::lround(p->m_position.y * 4),
+                std::lround(p->m_yVelocity * 8),
+                (int)p->m_isUpsideDown, (int)p->m_isOnGround, (int)p->m_isShip, (int)p->m_isBall,
+                (int)p->m_isBird, (int)p->m_isDart, (int)p->m_isRobot, (int)p->m_isSpider,
+                (int)p->m_isSwing, std::lround(p->m_vehicleSize * 10));
+        };
+        auto key = fmt::format("{}|{}|{}", tick, (int)hold, one(pl->m_player1));
+        if (pl->m_gameState.m_isDualMode) key += "|" + one(pl->m_player2);
+        return key;
+    }
+
     void finderStep(PlayLayer* pl) {
         auto& bot = Bot::get();
         auto& f = bot.finder;
-        bool previous = g_sent[0];
+        if (f.retry) return;
+        unsigned int tick = currentTick(pl);
         if (f.replay) {
             f.replay = false;
-            f.ticks = 0;
             if (!f.nodes.empty()) bot.send(f.nodes.back().hold, 1, true);
+            return;
         }
-        else if (f.ticks == 0) {
-            // new choice: try keeping the button as it is first (fewer clicks)
-            pl->markCheckpoint();
-            f.nodes.push_back({ previous, false });
-            // keep memory bounded on long levels
-            if (f.nodes.size() > 300) {
-                pl->removeCheckpoint(true);
-                f.nodes.pop_front();
-                f.dropped++;
-            }
-            f.best = std::max(f.best, f.dropped + (int)f.nodes.size());
-            f.bestPercent = std::max(f.bestPercent, pl->getCurrentPercent());
+        if (!f.nodes.empty() && tick < f.nodes.back().tick + f.interval) return;
+
+        Finder::Node node;
+        node.hold = g_sent[0]; // try keeping the button as it is first
+        node.key = stateKey(pl, tick, node.hold);
+        if (f.dead.contains(node.key)) { f.retry = true; return; } // been here, it fails
+        node.tick = tick;
+        node.p1 = capture(pl->m_player1);
+        node.p2 = capture(pl->m_player2);
+        // not stored in the level, so no checkpoint markers pile up
+        node.checkpoint = pl->createCheckpoint();
+        f.nodes.push_back(node);
+        if (f.nodes.size() > 300) {
+            f.nodes.pop_front();
+            f.dropped++;
         }
-        f.ticks = (f.ticks + 1) % f.interval;
+        f.best = std::max(f.best, f.dropped + (int)f.nodes.size());
+        f.bestPercent = std::max(f.bestPercent, pl->getCurrentPercent());
     }
 
     void finderRetry() {
         auto& bot = Bot::get();
         auto& f = bot.finder;
         auto pl = PlayLayer::get();
+        f.retry = false;
         if (!pl || !f.active) return;
         f.attempts++;
 
-        // both options failed: go back one choice
+        // both options failed: remember that state and go back one choice
         while (!f.nodes.empty() && f.nodes.back().flipped) {
+            f.dead.insert(f.nodes.back().key);
             f.nodes.pop_back();
-            pl->removeCheckpoint(false);
         }
         if (f.nodes.empty()) return bot.endFinder("No path found with these settings");
 
@@ -155,8 +185,15 @@ namespace {
             if (!f.autoWiden) return bot.endFinder("Stuck: raise the lookahead");
             f.window += f.lookahead;
         }
-        f.nodes.back().hold = !f.nodes.back().hold;
-        f.nodes.back().flipped = true;
+        auto& node = f.nodes.back();
+        node.hold = !node.hold;
+        node.flipped = true;
+
+        // make this the only checkpoint, then respawn from it
+        while (pl->m_checkpointArray->count() > 0) pl->removeCheckpoint(false);
+        pl->storeCheckpoint(node.checkpoint);
+        if (auto marker = node.checkpoint->m_physicalCheckpointObject) marker->setVisible(false);
+        g_checkpoints[node.checkpoint] = { node.tick, node.p1, node.p2 };
         pl->resetLevel();
     }
 }
@@ -169,6 +206,8 @@ void Bot::stop() {
     mode = Mode::Idle;
     g_resync = false;
 }
+
+namespace { void finderRetry(); }
 
 class $modify(BotGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
@@ -232,20 +271,33 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                 }
             }
             if (bot.flipOnDeath && (g_died[0] || g_died[1])) {
-                for (int p = 0; p < 2; p++) {
-                    if (!g_died[p] && !bot.flipBoth) continue;
-                    if (bot.flipSwift) {
-                        bot.send(true, 1, p == 0);
-                        bot.send(false, 1, p == 0);
-                    } else {
-                        if (g_flipClick[p]) bot.send(true, 1, p == 0);
-                        else if (g_sent[p]) bot.send(false, 1, p == 0);
-                        g_flipClick[p] = !g_flipClick[p];
-                    }
-                }
+                for (int p = 0; p < 2; p++) g_flipWho[p] = g_died[p] || bot.flipBoth;
+                g_flipAt = bot.flipBefore > 0 ? std::max(g_tick, g_deathTick - bot.flipBefore) : g_tick;
             }
             g_resync = false;
             g_died[0] = g_died[1] = false;
+        }
+
+        if (alive && bot.flipOnDeath && bot.mode != Mode::Play && g_flipAt >= 0 && g_tick >= g_flipAt) {
+            g_flipAt = -1;
+            for (int p = 0; p < 2; p++) {
+                if (!g_flipWho[p]) continue;
+                if (bot.flipSwift) {
+                    bot.send(true, 1, p == 0);
+                    bot.send(false, 1, p == 0);
+                    continue;
+                }
+                // alternate: one attempt flips the button, the next leaves it alone
+                if (g_flipClick[p]) {
+                    bot.send(!g_sent[p], 1, p == 0);
+                    if (bot.flipLength > 0) g_releaseAt = g_tick + bot.flipLength;
+                }
+                g_flipClick[p] = !g_flipClick[p];
+            }
+        }
+        if (alive && g_releaseAt >= 0 && g_tick >= g_releaseAt && bot.mode != Mode::Play) {
+            g_releaseAt = -1;
+            for (int p = 0; p < 2; p++) if (g_flipWho[p]) bot.send(!g_sent[p], 1, p == 0);
         }
 
         if (alive && bot.mode == Mode::Play) {
@@ -279,8 +331,9 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             if (bot.straightFly && m_player1->m_isShip) {
                 // nudge the ship whenever it drifts up or down
                 double v = flipped ? -m_player1->m_yVelocity : m_player1->m_yVelocity;
-                if (v < -0.5 && !g_sent[0]) bot.send(true, 1, true);
-                else if (v > 0.5 && g_sent[0]) bot.send(false, 1, true);
+                double limit = bot.flySense / 10.0;
+                if (v < -limit && !g_sent[0]) bot.send(true, 1, true);
+                else if (v > limit && g_sent[0]) bot.send(false, 1, true);
             }
         }
 
@@ -294,7 +347,16 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         if (bot.stepper && pl && static_cast<GJBaseGameLayer*>(pl) == this) {
             if (!bot.stepOnce) return;
             bot.stepOnce = false;
-            return GJBaseGameLayer::update(1.f / 240.f + 0.00001f);
+            for (int i = 0; i < bot.stepSize; i++) GJBaseGameLayer::update(1.f / 240.f + 0.00001f);
+            return;
+        }
+        if (bot.finder.active && pl && static_cast<GJBaseGameLayer*>(pl) == this) {
+            // run several updates per frame to search faster
+            for (int i = 0; i < bot.finder.speed && bot.finder.active; i++) {
+                GJBaseGameLayer::update(dt);
+                if (bot.finder.retry) finderRetry();
+            }
+            return;
         }
         GJBaseGameLayer::update(dt);
     }
@@ -307,6 +369,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         for (auto& button : g_physical) button[0] = button[1] = false;
         for (int p = 0; p < 2; p++) { g_died[p] = false; g_flipClick[p] = true; g_sent[p] = false; }
         g_resync = false;
+        g_flipAt = g_releaseAt = -1;
         bot.assisted = bot.mode != Mode::Idle;
         bot.next = 0;
         return PlayLayer::init(level, dontCreateObjects);
@@ -323,7 +386,11 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         g_resync = true;
         g_sent[0] = g_sent[1] = false;
-        if (bot.finder.active) bot.finder.replay = !bot.finder.nodes.empty();
+        g_flipAt = g_releaseAt = -1;
+        if (bot.finder.active) {
+            bot.finder.replay = !bot.finder.nodes.empty();
+            bot.finder.retry = false;
+        }
         if (bot.mode == Mode::Play) {
             // start from a clean button state; the macro presses again as needed
             for (int b = 1; b <= 3; b++) { bot.send(false, b, true); bot.send(false, b, false); }
@@ -360,10 +427,11 @@ class $modify(BotPlayLayer, PlayLayer) {
         m_isTestMode = test;
 
         if (!wasDead && player && player->m_isDead && bot.finder.active) {
-            queueInMainThread([] { finderRetry(); });
+            bot.finder.retry = true;
         }
         else if (!wasDead && player && player->m_isDead && bot.mode != Mode::Play) {
             g_died[player == m_player2 ? 1 : 0] = true;
+            g_deathTick = currentTick(this);
         }
     }
 
@@ -409,8 +477,7 @@ class $modify(BotPlayLayer, PlayLayer) {
 class $modify(BotScheduler, CCScheduler) {
     void update(float dt) {
         auto& bot = Bot::get();
-        if (bot.finder.active && PlayLayer::get()) dt *= bot.finder.speed;
-        else if (bot.speedhack && PlayLayer::get()) {
+        if (bot.speedhack && PlayLayer::get()) {
             bot.assisted = true;
             dt *= bot.speed;
         }

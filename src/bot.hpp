@@ -1,8 +1,13 @@
 #pragma once
 #include <Geode/Geode.hpp>
+#include <Geode/binding/CheckpointObject.hpp>
+#include <Geode/binding/GameObject.hpp>
+#include <Geode/loader/ModEvent.hpp>
+#include <cmath>
 #include <deque>
 #include <map>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 struct Input { int tick; int button; bool p1; bool down; };
@@ -13,16 +18,24 @@ enum class Mode { Idle, Record, Play };
 
 // depth-first search over hold/release choices, one practice checkpoint per choice
 struct Finder {
-    struct Node { bool hold = false; bool flipped = false; };
+    struct Node {
+        bool hold = false, flipped = false;
+        unsigned int tick = 0;
+        PlayerFix p1, p2;
+        std::string key;    // game state when the choice was made
+        geode::Ref<CheckpointObject> checkpoint;
+    };
     bool active = false;
+    bool retry = false;         // go back after the current frame
+    std::unordered_set<std::string> dead; // states that already failed both ways
     bool replay = false;        // re-apply the newest choice after a respawn
     bool autoWiden = true;      // reach further back when the lookahead runs out
     int lookahead = 5;          // how many clicks back it may change
-    int interval = 12;          // ticks per choice (240 = 1 second)
-    int speed = 4;
+    int interval = 8;           // ticks per choice (240 = 1 second)
+    int speed = 8;              // game updates per frame
 
     std::deque<Node> nodes;     // matches the checkpoint list
-    int dropped = 0, best = 0, window = 5, ticks = 0, attempts = 0;
+    int dropped = 0, best = 0, window = 5, attempts = 0;
     float bestPercent = 0;
 };
 
@@ -46,6 +59,19 @@ struct Bot {
     bool maintainGravity = false;
     int extraClicks = 0;
     bool showOverlay = true;
+    bool rightButtons = false;
+    bool showPath = false;
+    // customisation
+    int flipBefore = 0;         // ticks before the death point to flip (0 = at respawn)
+    int flipLength = 0;         // ticks the flip click is held (0 = keep holding)
+    int stepSize = 1;           // ticks per NEXT press
+    int flySense = 5;           // straight fly tolerance, tenths
+    int pathLength = 720, pathWidth = 8;
+    int buttonSize = 100, buttonAlpha = 50, buttonEdge = 26, buttonHeight = 0;
+    int accent = 0;
+    int buttons = 127;          // which in-level buttons are shown (bit mask)
+    bool showStatus = true;
+    int revision = 0;           // bumps when the overlay needs redrawing
     float speed = 0.5f;
     int clickHold = 12, clickRelease = 12;
     std::string name = "my macro";
