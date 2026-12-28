@@ -276,8 +276,8 @@ class BotMenu : public geode::Popup {
             bar(438, 140, 2, 264, accent());
         }
 
-        char const* tabs[] = { "Bot", "Macros", "Utils", "Clicks", "Finder", "Style", "Buttons", "Visual" };
-        for (int i = 0; i < 8; i++) {
+        char const* tabs[] = { "Bot", "Macros", "Utils", "Clicks", "Style", "Buttons", "Visual" };
+        for (int i = 0; i < 7; i++) {
             auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; }));
             tab->setPosition({ 58.f, 231.f - i * 28.f });
             m_menu->addChild(tab);
@@ -342,6 +342,23 @@ class BotMenu : public geode::Popup {
         else if (m_tab == 2) {
             float y = 232;
             auto row = [&y] { float current = y; y -= 29; return current; };
+            auto& f = bot.finder;
+            toggle("Pathfinder", f.active, 2, row(), [&bot] {
+                bot.finder.active ? bot.stop() : bot.startFinder();
+            });
+            // the search turns the other tools off, so show only its settings
+            if (f.active) {
+                auto setting = [this, &row](char const* title, int& value, int low, int high) {
+                    number(title, fmt::format("{}", value), row(),
+                        [&value, low] { value = std::max(low, value - 1); },
+                        [&value, high] { value = std::min(high, value + 1); });
+                };
+                setting("Jump back", f.lookahead, 1, 100);
+                setting("Ticks/click", f.interval, 1, 60);
+                setting("Search speed", f.speed, 1, 30);
+                toggle("Auto Widen", f.autoWiden, 2, row(), [&f] { f.autoWiden = !f.autoWiden; });
+            }
+            else {
             toggle("Noclip", bot.noclip, 2, row(), [&bot] { bot.noclip = !bot.noclip; });
             toggle("Autoclicker", bot.autoclicker, 2, row(), [&bot] {
                 bot.autoclicker = !bot.autoclicker;
@@ -366,6 +383,7 @@ class BotMenu : public geode::Popup {
             if (bot.straightFly) {
                 stepper("Fly tolerance", bot.flySense, 1, 50, 5, row(), fmt::format("{:.1f}", bot.flySense / 10.0));
             }
+            }
         }
         else if (m_tab == 3) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
@@ -388,7 +406,7 @@ class BotMenu : public geode::Popup {
                 }
             }
         }
-        else if (m_tab == 5) {
+        else if (m_tab == 4) {
             add(fmt::format("Color: {}", ACCENT_NAMES[std::clamp(bot.accent, 0, 5)]).c_str(), true,
                 271, 228, 200, [&bot] { bot.accent = (bot.accent + 1) % 6; });
             float y = 192;
@@ -401,7 +419,7 @@ class BotMenu : public geode::Popup {
             }
             toggle("Futuristic Theme", bot.futuristic, 2, 56, [&bot] { bot.futuristic = !bot.futuristic; });
         }
-        else if (m_tab == 6) {
+        else if (m_tab == 5) {
             toggle("All Buttons", bot.showOverlay, 0, 222, [&bot] { bot.showOverlay = !bot.showOverlay; });
             toggle("Status Text", bot.showStatus, 1, 222, [&bot] { bot.showStatus = !bot.showStatus; });
             if (bot.showOverlay) {
@@ -415,7 +433,7 @@ class BotMenu : public geode::Popup {
                 }
             }
         }
-        else if (m_tab == 7) {
+        else if (m_tab == 6) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
             float y = 232;
             auto row = [&y] { float current = y; y -= 29; return current; };
@@ -436,21 +454,6 @@ class BotMenu : public geode::Popup {
             }
             toggle("No Death Effect", bot.noDeathEffect, 2, row(), [&bot] { bot.noDeathEffect = !bot.noDeathEffect; });
         }
-        else {
-            auto& f = bot.finder;
-            add("Find Path", f.active, 200, 222, 140, [&bot] { bot.startFinder(); });
-            add("Stop", false, 352, 222, 140, [&bot] { bot.stop(); });
-            auto row = [this](char const* title, int& value, int low, int high, float y) {
-                number(title, fmt::format("{}", value), y,
-                    [&value, low] { value = std::max(low, value - 1); },
-                    [&value, high] { value = std::min(high, value + 1); });
-            };
-            row("Jump back", f.lookahead, 1, 100, 184);
-            row("Ticks/click", f.interval, 1, 60, 150);
-            row("Search speed", f.speed, 1, 30, 116);
-            toggle("Auto Widen", f.autoWiden, 0, 76, [&f] { f.autoWiden = !f.autoWiden; });
-        }
-
         text(fmt::format("{}  |  {}  |  {} inputs",
             bot.mode == Mode::Record ? "RECORDING" : bot.mode == Mode::Play ? "PLAYING" : "IDLE",
             bot.name, bot.inputs.size()), 271, 8, .22f);
