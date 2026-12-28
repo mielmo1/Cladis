@@ -16,14 +16,19 @@ struct Fix { PlayerFix p1, p2; bool dual = false; };
 
 enum class Mode { Idle, Record, Play };
 
+// a saved moment of the level that can be returned to
+struct State {
+    bool hold = false;
+    unsigned int tick = 0;
+    PlayerFix p1, p2;
+    geode::Ref<CheckpointObject> checkpoint;
+};
+
 // depth-first search over hold/release choices, one practice checkpoint per choice
 struct Finder {
-    struct Node {
-        bool hold = false, flipped = false;
-        unsigned int tick = 0;
-        PlayerFix p1, p2;
+    struct Node : State {
+        bool flipped = false;
         std::string key;    // game state when the choice was made
-        geode::Ref<CheckpointObject> checkpoint;
     };
     bool active = false;
     bool retry = false;         // go back after the current frame
@@ -37,6 +42,7 @@ struct Finder {
     std::deque<Node> nodes;     // matches the checkpoint list
     int dropped = 0, best = 0, window = 5, attempts = 0;
     int since = 0;              // steps since the last choice
+    int stale = 0, jumps = 0;   // deaths without progress, and jumps back so far
     float bestPercent = 0;
 };
 
@@ -86,6 +92,7 @@ struct Bot {
     float speed = 0.5f;
     int clickHold = 12, clickRelease = 12;
     std::string name = "my macro";
+    std::deque<State> history;  // for backstep
 
     // runtime state
     bool assisted = false;      // blocks progress saving
@@ -105,6 +112,10 @@ struct Bot {
     void startFinder();
     void endFinder(std::string const& why); // stops and keeps what it found
     void send(bool down, int button, bool p1);
+    State capture();
+    void restore(State const& state);
+    void remember();            // add the current moment to the backstep history
+    void backstep();
     bool save();
     bool load(std::string const& file);
     static std::vector<std::string> list();

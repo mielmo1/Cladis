@@ -5,6 +5,8 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
+#include <Geode/utils/Keyboard.hpp>
+#include <Geode/loader/Priority.hpp>
 #include <algorithm>
 #include <cmath>
 #include <deque>
@@ -443,7 +445,7 @@ class BotMenu : public geode::Popup {
                     [&value, low] { value = std::max(low, value - 1); },
                     [&value, high] { value = std::min(high, value + 1); });
             };
-            row("Lookahead", f.lookahead, 1, 100, 184);
+            row("Jump back", f.lookahead, 1, 100, 184);
             row("Ticks/click", f.interval, 1, 60, 150);
             row("Search speed", f.speed, 1, 30, 116);
             toggle("Auto Widen", f.autoWiden, 0, 76, [&f] { f.autoWiden = !f.autoWiden; });
@@ -456,10 +458,7 @@ class BotMenu : public geode::Popup {
     }
 
 public:
-    // the menu key also closes it, except on the tab with the name box
-    void keyToggle() {
-        if (m_tab != 0) this->onClose(nullptr);
-    }
+    void close() { this->onClose(nullptr); }
 
     static BotMenu* create() {
         auto ret = new BotMenu();
@@ -665,6 +664,7 @@ class BotOverlay : public CCNode {
         }
         if (bot.stepper) {
             add("NEXT", false, right, mid - gap, [&bot] { bot.stepOnce = true; });
+            add("BACK", false, right, mid - gap * 3, [&bot] { bot.backstep(); });
             add("HOLD", m_holding, right, mid - gap * 2, [this] {
                 m_holding = !m_holding;
                 // counts as a real press so it survives respawns and recording
@@ -714,13 +714,20 @@ $execute {
             if (down && !repeat && PlayLayer::get() && !CCScene::get()->getChildByType<BotMenu>(0)) fn();
         });
     };
-    listenForKeybindSettingPresses("key-open", [](Keybind const&, bool down, bool repeat, double) {
-        if (!down || repeat || !PlayLayer::get()) return;
-        if (auto menu = CCScene::get()->getChildByType<BotMenu>(0)) menu->keyToggle();
+    // listen to the keyboard directly, ahead of other mods' binds on the same key
+    KeyboardInputEvent().listen([](KeyboardInputData& data) {
+        if (data.action != KeyboardInputData::Action::Press || !PlayLayer::get()) return false;
+        if (CCIMEDispatcher::sharedDispatcher()->hasDelegate()) return false; // typing
+        Keybind pressed(data.key, data.modifiers);
+        auto binds = Mod::get()->getSettingValue<std::vector<Keybind>>("key-open");
+        if (std::find(binds.begin(), binds.end(), pressed) == binds.end()) return false;
+        if (auto menu = CCScene::get()->getChildByType<BotMenu>(0)) menu->close();
         else pauseAndOpen();
-    });
+        return true;
+    }, Priority::VeryEarly).leak();
     bind("key-record", [] { auto& b = Bot::get(); b.mode == Mode::Record ? b.stop() : b.startRecording(); });
     bind("key-play", [] { auto& b = Bot::get(); b.mode == Mode::Play ? b.stop() : b.startPlaying(); });
     bind("key-step", [] { toggleStepper(); });
     bind("key-next", [] { Bot::get().stepOnce = true; });
+    bind("key-back", [] { Bot::get().backstep(); });
 }

@@ -9,6 +9,8 @@
 
 using namespace geode::prelude;
 
+static PlayerFix capture(PlayerObject* p);
+
 namespace {
     int g_tick = -1;                  // tick being processed, -1 outside processCommands
     bool g_physical[4][2] = {};       // what the player is really holding
@@ -18,6 +20,7 @@ namespace {
     bool g_sent[2] = {};              // current jump state per player
     int g_deathTick = 0;
     int g_lastTick = -1;              // last tick the bot acted on
+    bool g_restoring = false;         // a backstep is loading a state
     bool g_slicing = false;           // TPS bypass is feeding exact steps
     double g_stepBuffer = 0;
     int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
@@ -29,11 +32,6 @@ namespace {
 
     int currentTick(GJBaseGameLayer* gl) {
         return static_cast<int>(gl->m_gameState.m_currentProgress);
-    }
-
-    PlayerFix capture(PlayerObject* p) {
-        if (!p) return {};
-        return { p->m_position.x, p->m_position.y, p->getRotation(), p->m_yVelocity, p->m_platformerXVelocity };
     }
 
     void apply(PlayerObject* p, PlayerFix const& f) {
@@ -53,6 +51,11 @@ namespace {
         }
         return false;
     }
+}
+
+static PlayerFix capture(PlayerObject* p) {
+    if (!p) return {};
+    return { p->m_position.x, p->m_position.y, p->getRotation(), p->m_yVelocity, p->m_platformerXVelocity };
 }
 
 Bot& Bot::get() { static Bot bot; return bot; }
@@ -115,6 +118,7 @@ void Bot::startFinder() {
     f.retry = false;
     f.bestPercent = 0;
     f.window = f.lookahead;
+    f.stale = f.jumps = 0;
     f.replay = false;
     f.active = true;
 }
@@ -150,24 +154,25 @@ namespace {
         auto& f = bot.finder;
         if (!f.nodes.empty() && f.since < f.interval) { f.since++; return; }
 
-        Finder::Node node;
-        node.hold = g_sent[0]; // try keeping the button as it is first
         unsigned int tick = currentTick(pl);
-        node.key = stateKey(pl, tick, node.hold);
-        if (f.dead.contains(node.key)) { f.retry = true; return; } // been here, it fails
-        node.tick = tick;
-        node.p1 = capture(pl->m_player1);
-        node.p2 = capture(pl->m_player2);
-        // not stored in the level, so no checkpoint markers pile up
-        node.checkpoint = pl->createCheckpoint();
+        bool hold = g_sent[0]; // try keeping the button as it is first
+        auto key = stateKey(pl, tick, hold);
+        if (f.dead.contains(key)) { f.retry = true; return; } // been here, it fails
+
+        Finder::Node node;
+        static_cast<State&>(node) = bot.capture();
+        node.key = key;
         f.nodes.push_back(node);
         f.since = 1;
-        if (f.nodes.size() > 300) {
+        if (f.nodes.size() > 400) {
             f.nodes.pop_front();
             f.dropped++;
         }
         f.best = std::max(f.best, f.dropped + (int)f.nodes.size());
-        f.bestPercent = std::max(f.bestPercent, pl->getCurrentPercent());
+        if (pl->getCurrentPercent() > f.bestPercent + .1f) {
+            f.bestPercent = pl->getCurrentPercent();
+            f.stale = f.jumps = 0;
+        }
     }
 
     void finderRetry() {
@@ -183,38 +188,26 @@ namespace {
             f.dead.insert(f.nodes.back().key);
             f.nodes.pop_back();
         }
+
+        // no progress for a while: the mistake is further back, so skip there
+        if (++f.stale > 40 && f.nodes.size() > 1) {
+            f.stale = 0;
+            f.jumps++;
+            f.window = f.lookahead * (f.autoWiden ? f.jumps : 1);
+            int jump = std::min(f.window, (int)f.nodes.size() - 1);
+            while (jump-- > 0) f.nodes.pop_back();
+            while (!f.nodes.empty() && f.nodes.back().flipped) f.nodes.pop_back();
+        }
         if (f.nodes.empty()) return bot.endFinder("No path found with these settings");
 
-        int depth = f.dropped + (int)f.nodes.size();
-        while (f.best - depth >= f.window) {
-            if (!f.autoWiden) return bot.endFinder("Stuck: raise the lookahead");
-            f.window += f.lookahead;
-        }
         auto& node = f.nodes.back();
         node.hold = !node.hold;
         node.flipped = true;
-
-        // make this the only checkpoint, then respawn from it
-        while (pl->m_checkpointArray->count() > 0) pl->removeCheckpoint(false);
-        pl->storeCheckpoint(node.checkpoint);
-        if (auto marker = node.checkpoint->m_physicalCheckpointObject) marker->setVisible(false);
-        g_checkpoints[node.checkpoint] = { node.tick, node.p1, node.p2 };
-        pl->resetLevel();
-        bot.send(node.hold, 1, true); // apply the new choice straight away
+        bot.restore(node);
+        bot.send(node.hold, 1, true);
         f.since = 1;
     }
 }
-
-void Bot::stop() {
-    endFinder("Pathfinder stopped");
-    if (mode == Mode::Play) {
-        for (int b = 1; b <= 3; b++) { send(false, b, true); send(false, b, false); }
-    }
-    mode = Mode::Idle;
-    g_resync = false;
-}
-
-namespace { void finderRetry(); }
 
 class $modify(BotGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
@@ -370,6 +363,8 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         else if (bot.stepper) {
             if (bot.stepOnce) {
                 bot.stepOnce = false;
+                if (m_player1->m_isDead) return pl->resetLevel();
+                bot.remember();
                 for (int i = 0; i < bot.stepSize; i++) GJBaseGameLayer::update(step);
             }
         }
@@ -381,6 +376,12 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         }
         else GJBaseGameLayer::update(dt);
         g_slicing = false;
+
+        // while recording, keep a backstep point every tenth of a second
+        if (bot.mode == Mode::Record && !bot.stepper && !bot.finder.active
+            && (bot.history.empty() || currentTick(this) >= (int)bot.history.back().tick + 24)) {
+            bot.remember();
+        }
     }
 
     double getModifiedDelta(float dt) {
@@ -393,6 +394,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         auto& bot = Bot::get();
         g_checkpoints.clear();
+        bot.history.clear();
         for (auto& button : g_physical) button[0] = button[1] = false;
         for (int p = 0; p < 2; p++) { g_died[p] = false; g_flipClick[p] = true; g_sent[p] = false; }
         g_resync = false;
@@ -413,6 +415,10 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         g_resync = true;
         g_sent[0] = g_sent[1] = false;
+        if (!g_restoring && !bot.finder.active) {
+            // moments after the respawn point no longer match the recording
+            while (!bot.history.empty() && bot.history.back().tick > (unsigned int)tick) bot.history.pop_back();
+        }
         g_flipAt = g_releaseAt = -1;
         g_lastTick = -1;
         if (bot.finder.active) {
@@ -436,7 +442,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     void loadFromCheckpoint(CheckpointObject* checkpoint) {
         PlayLayer::loadFromCheckpoint(checkpoint);
         auto it = g_checkpoints.find(checkpoint);
-        if (it == g_checkpoints.end() || Bot::get().mode == Mode::Idle) return;
+        if (it == g_checkpoints.end() || (Bot::get().mode == Mode::Idle && !g_restoring)) return;
         m_gameState.m_currentProgress = it->second.tick;
         apply(m_player1, it->second.p1);
         apply(m_player2, it->second.p2);
@@ -463,11 +469,13 @@ class $modify(BotPlayLayer, PlayLayer) {
     }
 
     void delayedResetLevel() {
-        if (Bot::get().finder.active) return; // the search respawns by itself
+        // the search respawns by itself; in frame advance stay dead so you can backstep
+        if (Bot::get().finder.active || Bot::get().stepper) return;
         PlayLayer::delayedResetLevel();
     }
 
     void fullReset() {
+        Bot::get().history.clear();
         Bot::get().endFinder("Pathfinder stopped by restart");
         PlayLayer::fullReset();
     }
@@ -493,6 +501,7 @@ class $modify(BotPlayLayer, PlayLayer) {
     void onQuit() {
         auto& bot = Bot::get();
         bot.endFinder("Pathfinder stopped");
+        bot.history.clear();
         if (bot.mode == Mode::Record && !bot.inputs.empty()) {
             auto original = bot.name;
             bot.name = original + " unfinished";
