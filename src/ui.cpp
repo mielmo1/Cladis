@@ -29,7 +29,7 @@ bool Bot::save() {
         }
         fx.push(row);
     }
-    auto json = matjson::makeObject({ { "inputs", in }, { "fixes", fx } });
+    auto json = matjson::makeObject({ { "inputs", in }, { "fixes", fx }, { "tps", tpsBypass ? tps : 240 } });
     auto dir = Mod::get()->getSaveDir() / "macros";
     if (!file::createDirectoryAll(dir)) return false;
     return file::writeString(dir / (name + ".json"), json.dump(matjson::NO_INDENTATION)).isOk();
@@ -55,6 +55,9 @@ bool Bot::load(std::string const& macro) {
         fixes[(int)r[0].asInt().unwrapOr(0)] = f;
     }
     name = macro;
+    int rate = static_cast<int>(json["tps"].asInt().unwrapOr(240));
+    tpsBypass = rate != 240;
+    if (tpsBypass) tps = rate;
     return !inputs.empty();
 }
 
@@ -98,6 +101,7 @@ namespace {
         sync("trail", b.showTrail, save); sync("no-death-effect", b.noDeathEffect, save);
         sync("futuristic", b.futuristic, save); sync("hitbox-width", b.hitboxWidth, save);
         sync("trail-length", b.trailLength, save);
+        sync("tps-rate", b.tps, save); sync("swift-auto", b.swiftAuto, save);
         sync("frame-fixes", b.frameFixes, save);
         sync("flip-before", b.flipBefore, save); sync("flip-length", b.flipLength, save);
         sync("flip-swift", b.flipSwift, save); sync("flip-both", b.flipBoth, save);
@@ -270,25 +274,53 @@ class BotMenu : public geode::Popup {
             bar(438, 140, 2, 264, accent());
         }
 
-        char const* tabs[] = { "Bot", "Macros", "Tools", "Clicks", "Finder", "Flip", "Style", "Buttons", "Visual" };
-        for (int i = 0; i < 9; i++) {
-            auto tab = button(tabs[i], m_tab == i, 88, 23, 255, wrap([this, i] { m_tab = i; }));
-            tab->setPosition({ 58.f, 232.f - i * 25.f });
+        char const* tabs[] = { "Bot", "Macros", "Utils", "Clicks", "Finder", "Style", "Buttons", "Visual" };
+        for (int i = 0; i < 8; i++) {
+            auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; }));
+            tab->setPosition({ 58.f, 231.f - i * 28.f });
             m_menu->addChild(tab);
         }
 
         if (m_tab == 0) {
-            add("Record", bot.mode == Mode::Record, 165, 222, 96, [&bot] { bot.startRecording(); });
-            add("Play", bot.mode == Mode::Play, 271, 222, 96, [&bot] { bot.startPlaying(); });
-            add("Stop", false, 377, 222, 96, [&bot] { bot.stop(); });
-            toggle("Frame Fixes", bot.frameFixes, 0, 172, [&bot] { bot.frameFixes = !bot.frameFixes; });
+            float y = 234;
+            auto row = [&y] { float current = y; y -= 26; return current; };
+            float top = row();
+            add("Record", bot.mode == Mode::Record, 165, top, 96, [&bot] { bot.startRecording(); });
+            add("Play", bot.mode == Mode::Play, 271, top, 96, [&bot] { bot.startPlaying(); });
+            add("Stop", false, 377, top, 96, [&bot] { bot.stop(); });
+            float second = row();
+            toggle("Frame Fixes", bot.frameFixes, 0, second, [&bot] { bot.frameFixes = !bot.frameFixes; });
+            toggle("Maintain Gravity", bot.maintainGravity, 1, second, [&bot] {
+                bot.maintainGravity = !bot.maintainGravity;
+                bot.send(false, 1, true);
+                if (bot.maintainGravity) bot.assisted = true;
+            });
+            toggle("Frame Advance", bot.stepper, 2, row(), [] { toggleStepper(); });
+            if (bot.stepper) {
+                stepper("Step size", bot.stepSize, 1, 240, 10, row(), fmt::format("{}t", bot.stepSize));
+            }
+            toggle("Speedhack", bot.speedhack, 2, row(), [&bot] { bot.speedhack = !bot.speedhack; });
+            if (bot.speedhack) {
+                number("Speed", fmt::format("{:.1f}x", bot.speed), row(),
+                    [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
+                    [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
+            }
+            toggle("TPS Bypass (beta)", bot.tpsBypass, 2, row(), [&bot] {
+                bot.tpsBypass = !bot.tpsBypass;
+                if (bot.tpsBypass) bot.assisted = true;
+            });
+            if (bot.tpsBypass) {
+                stepper("TPS", bot.tps, 240, 960, 60, row(), fmt::format("{}", bot.tps));
+            }
+            float bottom = row();
             auto input = TextInput::create(200.f, "Macro name");
             input->setCommonFilter(CommonFilter::Name);
             input->setString(bot.name);
             input->setCallback([&bot](std::string const& s) { bot.name = s.empty() ? "my macro" : s; });
-            input->setPosition({ 232, 80 });
+            input->setScale(.75f);
+            input->setPosition({ 232, bottom });
             m_page->addChild(input);
-            add("Save", false, 385, 80, 70, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
+            add("Save", false, 385, bottom, 70, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
         }
         else if (m_tab == 1) {
             auto files = Bot::list();
@@ -307,67 +339,54 @@ class BotMenu : public geode::Popup {
         }
         else if (m_tab == 2) {
             float y = 232;
-            auto row = [&y] { float current = y; y -= 27; return current; };
+            auto row = [&y] { float current = y; y -= 29; return current; };
             toggle("Noclip", bot.noclip, 2, row(), [&bot] { bot.noclip = !bot.noclip; });
-            toggle("Speedhack", bot.speedhack, 2, row(), [&bot] { bot.speedhack = !bot.speedhack; });
-            if (bot.speedhack) {
-                number("Speed", fmt::format("{:.1f}x", bot.speed), row(),
-                    [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
-                    [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
-            }
             toggle("Autoclicker", bot.autoclicker, 2, row(), [&bot] {
                 bot.autoclicker = !bot.autoclicker;
                 if (bot.autoclicker) bot.assisted = true;
                 else bot.send(false, 1, true);
             });
             if (bot.autoclicker) {
-                stepper("Click hold", bot.clickHold, 1, 480, 10, row(), fmt::format("{}t", bot.clickHold));
+                toggle("Swift Clicks", bot.swiftAuto, 2, row(), [&bot] {
+                    bot.swiftAuto = !bot.swiftAuto;
+                    bot.send(false, 1, true);
+                });
+                if (!bot.swiftAuto) {
+                    stepper("Click hold", bot.clickHold, 1, 480, 10, row(), fmt::format("{}t", bot.clickHold));
+                }
                 stepper("Click gap", bot.clickRelease, 1, 480, 10, row(), fmt::format("{}t", bot.clickRelease));
             }
-            toggle("Frame Stepper", bot.stepper, 2, row(), [] { toggleStepper(); });
-            if (bot.stepper) {
-                stepper("Step size", bot.stepSize, 1, 240, 10, row(), fmt::format("{}t", bot.stepSize));
+            toggle("Straight Fly", bot.straightFly, 2, row(), [&bot] {
+                bot.straightFly = !bot.straightFly;
+                bot.send(false, 1, true);
+                if (bot.straightFly) bot.assisted = true;
+            });
+            if (bot.straightFly) {
+                stepper("Fly tolerance", bot.flySense, 1, 50, 5, row(), fmt::format("{:.1f}", bot.flySense / 10.0));
             }
         }
         else if (m_tab == 3) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
-            toggle("Auto Swift", bot.autoSwift, 0, 222, [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
-            toggle("Swift Autoclick", bot.swiftAuto, 1, 222, [&bot] {
-                bot.swiftAuto = !bot.swiftAuto;
-                bot.send(false, 1, true);
-            });
-            toggle("Straight Fly", bot.straightFly, 0, 188, [&bot, mark] {
-                bot.straightFly = !bot.straightFly; bot.send(false, 1, true); mark();
-            });
-            toggle("Keep Gravity", bot.maintainGravity, 1, 188, [&bot, mark] {
-                bot.maintainGravity = !bot.maintainGravity; bot.send(false, 1, true); mark();
-            });
-            number("Extra Clicks", fmt::format("{}", bot.extraClicks), 116,
+            auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
+            float y = 232;
+            auto row = [&y] { float current = y; y -= 29; return current; };
+            toggle("Auto Swift", bot.autoSwift, 2, row(), [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
+            number("Extra Clicks", fmt::format("{}", bot.extraClicks), row(),
                 [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); },
                 [&bot, mark] { bot.extraClicks = std::min(50, bot.extraClicks + 1); mark(); });
-            if (bot.straightFly) {
-                stepper("Fly tolerance", bot.flySense, 1, 50, 5, 82, fmt::format("{:.1f}", bot.flySense / 10.0));
+            toggle("Flip on Death", bot.flipOnDeath, 2, row(), [&bot, mark] { bot.flipOnDeath = !bot.flipOnDeath; mark(); });
+            if (bot.flipOnDeath) {
+                float both = row();
+                toggle("Swift", bot.flipSwift, 0, both, [&bot] { bot.flipSwift = !bot.flipSwift; });
+                toggle("Both Players", bot.flipBoth, 1, both, [&bot] { bot.flipBoth = !bot.flipBoth; });
+                stepper("Before death", bot.flipBefore, 0, 960, 12, row(), ticks(bot.flipBefore));
+                if (!bot.flipSwift) {
+                    stepper("Hold for", bot.flipLength, 0, 960, 12, row(),
+                        bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
+                }
             }
         }
         else if (m_tab == 5) {
-            auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
-            toggle("Flip on Death", bot.flipOnDeath, 0, 222, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
-            if (!bot.flipOnDeath) {
-                text("Turn on to see its settings", 271, 170, .3f);
-            }
-            else {
-                toggle("Swift", bot.flipSwift, 1, 222, [&bot] { bot.flipSwift = !bot.flipSwift; });
-                toggle("Both Players", bot.flipBoth, 0, 188, [&bot] { bot.flipBoth = !bot.flipBoth; });
-                stepper("Before death", bot.flipBefore, 0, 960, 12, 150, ticks(bot.flipBefore));
-                // a swift click releases instantly, so it has no hold time
-                if (!bot.flipSwift) {
-                    stepper("Hold for", bot.flipLength, 0, 960, 12, 116,
-                        bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
-                }
-                text("Before death 0 = flip at respawn", 271, 82, .26f);
-            }
-        }
-        else if (m_tab == 6) {
             add(fmt::format("Color: {}", ACCENT_NAMES[std::clamp(bot.accent, 0, 5)]).c_str(), true,
                 271, 228, 200, [&bot] { bot.accent = (bot.accent + 1) % 6; });
             float y = 192;
@@ -380,7 +399,7 @@ class BotMenu : public geode::Popup {
             }
             toggle("Futuristic Theme", bot.futuristic, 2, 56, [&bot] { bot.futuristic = !bot.futuristic; });
         }
-        else if (m_tab == 7) {
+        else if (m_tab == 6) {
             toggle("All Buttons", bot.showOverlay, 0, 222, [&bot] { bot.showOverlay = !bot.showOverlay; });
             toggle("Status Text", bot.showStatus, 1, 222, [&bot] { bot.showStatus = !bot.showStatus; });
             if (bot.showOverlay) {
@@ -394,7 +413,7 @@ class BotMenu : public geode::Popup {
                 }
             }
         }
-        else if (m_tab == 8) {
+        else if (m_tab == 7) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
             float y = 232;
             auto row = [&y] { float current = y; y -= 29; return current; };
@@ -603,7 +622,8 @@ class BotOverlay : public CCNode {
 #endif
         auto const& f = bot.finder;
         auto status = f.active
-            ? fmt::format("searching: best {:.1f}%  deaths {}  lookahead {}", f.bestPercent, f.attempts, f.window)
+            ? fmt::format("searching: best {:.1f}%  deaths {}  choices {}  tick {}", f.bestPercent, f.attempts,
+                f.dropped + (int)f.nodes.size(), pl->m_gameState.m_currentProgress)
             : fmt::format("tick {}  inputs {}", pl->m_gameState.m_currentProgress, bot.inputs.size());
         m_status->setString(status.c_str());
         m_status->setVisible(bot.showStatus);

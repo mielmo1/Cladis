@@ -18,6 +18,8 @@ namespace {
     bool g_sent[2] = {};              // current jump state per player
     int g_deathTick = 0;
     int g_lastTick = -1;              // last tick the bot acted on
+    bool g_slicing = false;           // TPS bypass is feeding exact steps
+    double g_stepBuffer = 0;
     int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
     int g_releaseAt = -1;
     bool g_flipWho[2] = {};
@@ -146,17 +148,11 @@ namespace {
     void finderStep(PlayLayer* pl) {
         auto& bot = Bot::get();
         auto& f = bot.finder;
-        if (f.retry) return;
-        unsigned int tick = currentTick(pl);
-        if (f.replay) {
-            f.replay = false;
-            if (!f.nodes.empty()) bot.send(f.nodes.back().hold, 1, true);
-            return;
-        }
-        if (!f.nodes.empty() && tick < f.nodes.back().tick + f.interval) return;
+        if (!f.nodes.empty() && f.since < f.interval) { f.since++; return; }
 
         Finder::Node node;
         node.hold = g_sent[0]; // try keeping the button as it is first
+        unsigned int tick = currentTick(pl);
         node.key = stateKey(pl, tick, node.hold);
         if (f.dead.contains(node.key)) { f.retry = true; return; } // been here, it fails
         node.tick = tick;
@@ -165,6 +161,7 @@ namespace {
         // not stored in the level, so no checkpoint markers pile up
         node.checkpoint = pl->createCheckpoint();
         f.nodes.push_back(node);
+        f.since = 1;
         if (f.nodes.size() > 300) {
             f.nodes.pop_front();
             f.dropped++;
@@ -203,6 +200,8 @@ namespace {
         if (auto marker = node.checkpoint->m_physicalCheckpointObject) marker->setVisible(false);
         g_checkpoints[node.checkpoint] = { node.tick, node.p1, node.p2 };
         pl->resetLevel();
+        bot.send(node.hold, 1, true); // apply the new choice straight away
+        f.since = 1;
     }
 }
 
@@ -265,10 +264,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             bot.fixes[g_tick] = { capture(m_player1), capture(m_player2), m_gameState.m_isDualMode };
         }
 
-        if (alive && bot.finder.active) {
-            finderStep(pl);
-            g_resync = false;
-        }
+        if (bot.finder.active) g_resync = false;
 
         if (alive && g_resync && bot.mode != Mode::Play) {
             if (bot.mode == Mode::Record) {
@@ -324,7 +320,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         }
 
         if (alive && bot.autoclicker && bot.mode != Mode::Play) {
-            int phase = g_tick % (bot.clickHold + bot.clickRelease);
+            int phase = g_tick % (bot.swiftAuto ? bot.clickRelease : bot.clickHold + bot.clickRelease);
             if (phase == 0) {
                 bot.send(true, 1, true);
                 if (bot.swiftAuto) bot.send(false, 1, true);
@@ -354,21 +350,42 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
     void update(float dt) {
         auto& bot = Bot::get();
         auto pl = PlayLayer::get();
-        if (bot.stepper && pl && static_cast<GJBaseGameLayer*>(pl) == this) {
-            if (!bot.stepOnce) return;
-            bot.stepOnce = false;
-            for (int i = 0; i < bot.stepSize; i++) GJBaseGameLayer::update(1.f / 240.f + 0.00001f);
-            return;
+        if (!pl || static_cast<GJBaseGameLayer*>(pl) != this || !m_player1) {
+            return GJBaseGameLayer::update(dt);
         }
-        if (bot.finder.active && pl && static_cast<GJBaseGameLayer*>(pl) == this) {
-            // run several updates per frame to search faster
-            for (int i = 0; i < bot.finder.speed && bot.finder.active; i++) {
-                GJBaseGameLayer::update(dt);
-                if (bot.finder.retry) finderRetry();
+        float step = bot.stepDelta();
+        g_slicing = bot.tpsBypass;
+
+        if (bot.finder.active) {
+            // search speed 1 is about normal speed at 60 FPS
+            int steps = bot.finder.speed * 4;
+            for (int i = 0; i < steps && bot.finder.active; i++) {
+                if (bot.finder.retry || m_player1->m_isDead) finderRetry();
+                else finderStep(pl);
+                if (!bot.finder.active) break;
+                if (bot.finder.retry) continue;
+                GJBaseGameLayer::update(step);
             }
-            return;
         }
-        GJBaseGameLayer::update(dt);
+        else if (bot.stepper) {
+            if (bot.stepOnce) {
+                bot.stepOnce = false;
+                for (int i = 0; i < bot.stepSize; i++) GJBaseGameLayer::update(step);
+            }
+        }
+        else if (bot.tpsBypass) {
+            g_stepBuffer += dt;
+            int steps = static_cast<int>(g_stepBuffer * bot.tps);
+            g_stepBuffer -= static_cast<double>(steps) / bot.tps;
+            for (int i = 0; i < std::min(steps, 100); i++) GJBaseGameLayer::update(step);
+        }
+        else GJBaseGameLayer::update(dt);
+        g_slicing = false;
+    }
+
+    double getModifiedDelta(float dt) {
+        if (g_slicing) return dt; // skip the game's rounding to 1/240
+        return GJBaseGameLayer::getModifiedDelta(dt);
     }
 };
 
@@ -399,7 +416,6 @@ class $modify(BotPlayLayer, PlayLayer) {
         g_flipAt = g_releaseAt = -1;
         g_lastTick = -1;
         if (bot.finder.active) {
-            bot.finder.replay = !bot.finder.nodes.empty();
             bot.finder.retry = false;
         }
         if (bot.mode == Mode::Play) {

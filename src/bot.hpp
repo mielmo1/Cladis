@@ -36,6 +36,7 @@ struct Finder {
 
     std::deque<Node> nodes;     // matches the checkpoint list
     int dropped = 0, best = 0, window = 5, attempts = 0;
+    int since = 0;              // steps since the last choice
     float bestPercent = 0;
 };
 
@@ -68,6 +69,9 @@ struct Bot {
     bool futuristic = true;      // neon theme
     int hitboxWidth = 4;         // tenths
     int trailLength = 180;       // frames
+    bool tpsBypass = false;      // experimental
+    int tps = 240;
+    float stepDelta() const { return tpsBypass ? 1.f / tps : 1.f / 240.f + 0.00001f; }
     // customisation
     int flipBefore = 0;         // ticks before the death point to flip (0 = at respawn)
     int flipLength = 0;         // ticks the flip click is held (0 = keep holding)
@@ -93,7 +97,7 @@ struct Bot {
     bool toolsActive() const {
         return noclip || autoclicker || speedhack || stepper || flipOnDeath
             || autoSwift || straightFly || maintainGravity || extraClicks > 0
-            || (showHitboxes && !hitboxOnDeath) || showTrail;
+            || (showHitboxes && !hitboxOnDeath) || showTrail || tpsBypass;
     }
     void startRecording();
     void startPlaying();
