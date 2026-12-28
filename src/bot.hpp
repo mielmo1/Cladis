@@ -65,6 +65,9 @@ struct Bot {
     bool hitboxOnDeath = false;  // only draw them after dying
     bool showTrail = false;      // past player hitboxes
     bool noDeathEffect = false;
+    bool futuristic = true;      // neon theme
+    int hitboxWidth = 4;         // tenths
+    int trailLength = 180;       // frames
     // customisation
     int flipBefore = 0;         // ticks before the death point to flip (0 = at respawn)
     int flipLength = 0;         // ticks the flip click is held (0 = keep holding)
