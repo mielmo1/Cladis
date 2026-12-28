@@ -209,6 +209,66 @@ namespace {
     }
 }
 
+State Bot::capture() {
+    State state;
+    auto pl = PlayLayer::get();
+    if (!pl) return state;
+    state.hold = g_sent[0];
+    state.tick = currentTick(pl);
+    state.p1 = ::capture(pl->m_player1);
+    state.p2 = ::capture(pl->m_player2);
+    state.checkpoint = pl->createCheckpoint(); // not placed in the level
+    return state;
+}
+
+void Bot::restore(State const& state) {
+    auto pl = PlayLayer::get();
+    if (!pl || !state.checkpoint) return;
+    // lend the state to the game as a checkpoint, respawn, then take it back
+    pl->storeCheckpoint(state.checkpoint);
+    g_checkpoints[state.checkpoint] = { state.tick, state.p1, state.p2 };
+    bool practice = pl->m_isPracticeMode;
+    pl->m_isPracticeMode = true;
+    g_restoring = true;
+    pl->resetLevel();
+    g_restoring = false;
+    pl->removeCheckpoint(false);
+    pl->m_isPracticeMode = practice;
+}
+
+void Bot::remember() {
+    auto pl = PlayLayer::get();
+    if (!pl || !pl->m_player1 || pl->m_player1->m_isDead) return;
+    history.push_back(capture());
+    if (history.size() > 240) history.pop_front();
+}
+
+void Bot::backstep() {
+    auto pl = PlayLayer::get();
+    if (!pl || finder.active) return;
+    if (history.empty()) return notify("Nothing to step back to yet");
+    stepper = true; // stay paused on the earlier frame
+    assisted = true;
+    unsigned int now = currentTick(pl);
+    auto state = history.back();
+    history.pop_back();
+    while (state.tick >= now && !history.empty()) {
+        state = history.back();
+        history.pop_back();
+    }
+    restore(state);
+    if (mode != Mode::Record) send(state.hold, 1, true);
+}
+
+void Bot::stop() {
+    endFinder("Pathfinder stopped");
+    if (mode == Mode::Play) {
+        for (int b = 1; b <= 3; b++) { send(false, b, true); send(false, b, false); }
+    }
+    mode = Mode::Idle;
+    g_resync = false;
+}
+
 class $modify(BotGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& bot = Bot::get();
