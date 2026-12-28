@@ -72,13 +72,14 @@ std::vector<std::string> Bot::list() {
 }
 
 namespace {
-    constexpr ccColor4B PANEL  { 27, 27, 36, 255 };
-    constexpr ccColor4B IDLE   { 40, 40, 52, 255 };
     constexpr ccColor4B ACCENTS[] = {
-        { 124, 92, 255, 255 }, { 40, 140, 255, 255 }, { 30, 170, 110, 255 },
+        { 170, 70, 255, 255 }, { 40, 140, 255, 255 }, { 30, 170, 110, 255 },
         { 220, 60, 80, 255 }, { 230, 130, 20, 255 }, { 215, 70, 170, 255 },
     };
     constexpr char const* ACCENT_NAMES[] = { "Purple", "Blue", "Green", "Red", "Orange", "Pink" };
+    ccColor4B panel() { return Bot::get().futuristic ? ccColor4B { 36, 20, 64, 255 } : ccColor4B { 27, 27, 36, 255 }; }
+    ccColor4B idle() { return Bot::get().futuristic ? ccColor4B { 62, 36, 102, 255 } : ccColor4B { 40, 40, 52, 255 }; }
+    ccColor3B backdrop() { return Bot::get().futuristic ? ccColor3B { 16, 7, 34 } : ccColor3B { 18, 18, 24 }; }
     ccColor4B accent() { return ACCENTS[std::clamp(Bot::get().accent, 0, 5)]; }
 
     template <class T>
@@ -95,6 +96,8 @@ namespace {
         sync("show-path", b.showPath, save); sync("status", b.showStatus, save);
         sync("hitboxes", b.showHitboxes, save); sync("hitbox-death", b.hitboxOnDeath, save);
         sync("trail", b.showTrail, save); sync("no-death-effect", b.noDeathEffect, save);
+        sync("futuristic", b.futuristic, save); sync("hitbox-width", b.hitboxWidth, save);
+        sync("trail-length", b.trailLength, save);
         sync("frame-fixes", b.frameFixes, save);
         sync("flip-before", b.flipBefore, save); sync("flip-length", b.flipLength, save);
         sync("flip-swift", b.flipSwift, save); sync("flip-both", b.flipBoth, save);
@@ -129,7 +132,7 @@ namespace {
 
     // flat button used by the window and the in-level overlay
     CCMenuItemSpriteExtra* button(char const* text, bool active, float w, float h, int alpha, geode::Function<void()> fn) {
-        auto color = active ? accent() : IDLE;
+        auto color = active ? accent() : idle();
         color.a = alpha;
         auto node = box(w, h, color);
         auto l = label(text, w / 2, h / 2 + 1, .36f * std::max(1.f, h / 28));
@@ -166,15 +169,8 @@ class BotMenu : public geode::Popup {
 
     bool init() {
         if (!Popup::init(440.f, 280.f, "square02b_001.png")) return false;
-        m_bgSprite->setColor({ 18, 18, 24 });
-        m_bgSprite->setOpacity(245);
-        auto side = box(100, 236, PANEL);
-        side->setPosition({ 58, 130 });
-        m_mainLayer->addChild(side);
-        auto line = box(424, 2, accent());
-        line->setPosition({ 220, 252 });
-        m_mainLayer->addChild(line);
-        m_mainLayer->addChild(label("SideBot", 220, 265, .55f));
+        m_bgSprite->setOpacity(248);
+        m_mainLayer->addChild(label("S I D E B O T", 220, 265, .45f), 1);
         this->rebuild();
         return true;
     }
@@ -199,24 +195,30 @@ class BotMenu : public geode::Popup {
         m_menu->addChild(btn);
     }
 
-    // label on the left, check square on the right
+    // label on the left, check square on the right. column 2 = full width
     void toggle(char const* title, bool on, int column, float y, geode::Function<void()> fn) {
-        auto row = box(150, 30, PANEL);
-        auto name = label(title, 8, 16, .34f);
+        float width = column == 2 ? 308.f : 150.f;
+        auto row = box(width, 25, panel());
+        auto name = label(title, 9, 14, .34f);
         name->setAnchorPoint({ 0, .5f });
-        name->limitLabelWidth(112, .34f, .1f);
+        name->limitLabelWidth(width - 40, .34f, .1f);
         row->addChild(name);
-        auto check = box(16, 16, on ? accent() : IDLE);
-        check->setPosition({ 136, 15 });
+        auto check = box(15, 15, on ? accent() : idle());
+        check->setPosition({ width - 14, 12.5f });
         row->addChild(check);
+        if (on) {
+            auto strip = box(3, 25, accent());
+            strip->setPosition({ 1.5f, 12.5f });
+            row->addChild(strip);
+        }
         auto btn = clickable(row, wrap(std::move(fn)));
-        btn->setPosition({ column == 0 ? 192.f : 350.f, y });
+        btn->setPosition({ column == 0 ? 192.f : column == 1 ? 350.f : 271.f, y });
         m_menu->addChild(btn);
     }
 
     void number(char const* title, std::string const& value, float y,
                 geode::Function<void()> less, geode::Function<void()> more) {
-        auto row = box(308, 30, PANEL);
+        auto row = box(308, 25, panel());
         row->setPosition({ 271, y });
         m_page->addChild(row);
         text(title, 200, y);
@@ -227,7 +229,7 @@ class BotMenu : public geode::Popup {
 
     // number with small and big steps
     void stepper(char const* title, int& value, int low, int high, int big, float y, std::string const& shown) {
-        auto row = box(308, 30, PANEL);
+        auto row = box(308, 25, panel());
         row->setPosition({ 271, y });
         m_page->addChild(row);
         text(title, 170, y, .28f);
@@ -249,6 +251,24 @@ class BotMenu : public geode::Popup {
         m_menu = CCMenu::create();
         m_menu->setPosition({ 0, 0 });
         m_page->addChild(m_menu, 1);
+
+        m_bgSprite->setColor(backdrop());
+        auto bar = [this](float x, float y, float w, float h, ccColor4B color) {
+            auto node = box(w, h, color);
+            node->setPosition({ x, y });
+            m_page->addChild(node);
+        };
+        bar(58, 130, 100, 240, panel());
+        bar(220, 252, 424, 2, accent());
+        if (bot.futuristic) {
+            auto glow = accent();
+            glow.a = 70;
+            bar(220, 252, 424, 6, glow);
+            bar(220, 278, 420, 2, accent());
+            bar(220, 2, 420, 2, accent());
+            bar(2, 140, 2, 264, accent());
+            bar(438, 140, 2, 264, accent());
+        }
 
         char const* tabs[] = { "Bot", "Macros", "Tools", "Clicks", "Finder", "Flip", "Style", "Buttons", "Visual" };
         for (int i = 0; i < 9; i++) {
@@ -286,25 +306,25 @@ class BotMenu : public geode::Popup {
             add(">", false, 342, 70, 40, [this] { m_listPage++; });
         }
         else if (m_tab == 2) {
-            toggle("Frame Stepper", bot.stepper, 0, 222, [] { toggleStepper(); });
-            toggle("Noclip", bot.noclip, 1, 222, [&bot] { bot.noclip = !bot.noclip; });
-            toggle("Autoclicker", bot.autoclicker, 0, 188, [&bot] {
-                bot.autoclicker = !bot.autoclicker;
-                if (bot.autoclicker) bot.assisted = true;
-                else bot.send(false, 1, true);
-            });
-            toggle("Speedhack", bot.speedhack, 1, 188, [&bot] { bot.speedhack = !bot.speedhack; });
-            float y = 154;
-            auto row = [&y] { float current = y; y -= 34; return current; };
+            float y = 232;
+            auto row = [&y] { float current = y; y -= 27; return current; };
+            toggle("Noclip", bot.noclip, 2, row(), [&bot] { bot.noclip = !bot.noclip; });
+            toggle("Speedhack", bot.speedhack, 2, row(), [&bot] { bot.speedhack = !bot.speedhack; });
             if (bot.speedhack) {
                 number("Speed", fmt::format("{:.1f}x", bot.speed), row(),
                     [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
                     [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
             }
+            toggle("Autoclicker", bot.autoclicker, 2, row(), [&bot] {
+                bot.autoclicker = !bot.autoclicker;
+                if (bot.autoclicker) bot.assisted = true;
+                else bot.send(false, 1, true);
+            });
             if (bot.autoclicker) {
                 stepper("Click hold", bot.clickHold, 1, 480, 10, row(), fmt::format("{}t", bot.clickHold));
                 stepper("Click gap", bot.clickRelease, 1, 480, 10, row(), fmt::format("{}t", bot.clickRelease));
             }
+            toggle("Frame Stepper", bot.stepper, 2, row(), [] { toggleStepper(); });
             if (bot.stepper) {
                 stepper("Step size", bot.stepSize, 1, 240, 10, row(), fmt::format("{}t", bot.stepSize));
             }
@@ -358,10 +378,7 @@ class BotMenu : public geode::Popup {
                 stepper("From edge", bot.buttonEdge, 15, 150, 10, row(), fmt::format("{}", bot.buttonEdge));
                 stepper("Up / down", bot.buttonHeight, -120, 120, 10, row(), fmt::format("{}", bot.buttonHeight));
             }
-            if (bot.showPath) {
-                stepper("Path length", bot.pathLength, 60, 2400, 120, row(), fmt::format("{}t", bot.pathLength));
-                stepper("Path width", bot.pathWidth, 2, 40, 4, row(), fmt::format("{:.1f}", bot.pathWidth / 10.0));
-            }
+            toggle("Futuristic Theme", bot.futuristic, 2, 56, [&bot] { bot.futuristic = !bot.futuristic; });
         }
         else if (m_tab == 7) {
             toggle("All Buttons", bot.showOverlay, 0, 222, [&bot] { bot.showOverlay = !bot.showOverlay; });
@@ -379,14 +396,24 @@ class BotMenu : public geode::Popup {
         }
         else if (m_tab == 8) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
-            toggle("Hitboxes", bot.showHitboxes, 0, 222, [&bot, mark] { bot.showHitboxes = !bot.showHitboxes; mark(); });
+            float y = 232;
+            auto row = [&y] { float current = y; y -= 29; return current; };
+            float top = row();
+            toggle("Hitboxes", bot.showHitboxes, 0, top, [&bot, mark] { bot.showHitboxes = !bot.showHitboxes; mark(); });
             if (bot.showHitboxes) {
-                toggle("Only On Death", bot.hitboxOnDeath, 1, 222, [&bot, mark] { bot.hitboxOnDeath = !bot.hitboxOnDeath; mark(); });
+                toggle("Only On Death", bot.hitboxOnDeath, 1, top, [&bot, mark] { bot.hitboxOnDeath = !bot.hitboxOnDeath; mark(); });
+                stepper("Thickness", bot.hitboxWidth, 1, 30, 4, row(), fmt::format("{:.1f}", bot.hitboxWidth / 10.0));
             }
-            toggle("Hitbox Trail", bot.showTrail, 0, 188, [&bot, mark] { bot.showTrail = !bot.showTrail; mark(); });
-            toggle("Show Trajectory", bot.showPath, 1, 188, [&bot] { bot.showPath = !bot.showPath; });
-            toggle("No Death Effect", bot.noDeathEffect, 0, 154, [&bot] { bot.noDeathEffect = !bot.noDeathEffect; });
-            text("Trajectory = the recorded path ahead", 271, 120, .26f);
+            toggle("Hitbox Trail", bot.showTrail, 2, row(), [&bot, mark] { bot.showTrail = !bot.showTrail; mark(); });
+            if (bot.showTrail) {
+                stepper("Trail length", bot.trailLength, 20, 960, 60, row(), fmt::format("{}", bot.trailLength));
+            }
+            toggle("Show Trajectory", bot.showPath, 2, row(), [&bot] { bot.showPath = !bot.showPath; });
+            if (bot.showPath) {
+                stepper("Path length", bot.pathLength, 60, 2400, 120, row(), fmt::format("{}t", bot.pathLength));
+                stepper("Path width", bot.pathWidth, 2, 40, 4, row(), fmt::format("{:.1f}", bot.pathWidth / 10.0));
+            }
+            toggle("No Death Effect", bot.noDeathEffect, 2, row(), [&bot] { bot.noDeathEffect = !bot.noDeathEffect; });
         }
         else {
             auto& f = bot.finder;
@@ -442,7 +469,7 @@ class BotOverlay : public CCNode {
         auto size = CCDirector::get()->getWinSize();
         m_menu = CCMenu::create();
         m_menu->setPosition({ 0, 0 });
-        m_menu->setHandlerPriority(-500); // above the game's own touch layer
+        m_menu->setTouchPriority(-500); // above the game's own touch layer
         this->addChild(m_menu);
         m_status = CCLabelBMFont::create("", "chatFont.fnt");
         m_status->setPosition({ size.width / 2, 12 });
@@ -465,10 +492,10 @@ class BotOverlay : public CCNode {
     void outline(CCRect const& r, ccColor4F const& color) {
         CCPoint a { r.getMinX(), r.getMinY() }, b { r.getMaxX(), r.getMinY() };
         CCPoint c { r.getMaxX(), r.getMaxY() }, d { r.getMinX(), r.getMaxY() };
-        m_path->drawSegment(a, b, .4f, color);
-        m_path->drawSegment(b, c, .4f, color);
-        m_path->drawSegment(c, d, .4f, color);
-        m_path->drawSegment(d, a, .4f, color);
+        m_path->drawSegment(a, b, Bot::get().hitboxWidth / 10.f, color);
+        m_path->drawSegment(b, c, Bot::get().hitboxWidth / 10.f, color);
+        m_path->drawSegment(c, d, Bot::get().hitboxWidth / 10.f, color);
+        m_path->drawSegment(d, a, Bot::get().hitboxWidth / 10.f, color);
     }
 
     // red = hazard, blue = solid, green = orbs, pads and portals
@@ -482,7 +509,7 @@ class BotOverlay : public CCNode {
         m_trailTick = tick;
         if (bot.showTrail) {
             m_trail.push_back(player->getObjectRect());
-            if (m_trail.size() > 180) m_trail.pop_front();
+            if (m_trail.size() > (size_t)bot.trailLength) m_trail.pop_front();
             for (auto const& rect : m_trail) this->outline(rect, ccc4f(1.f, 1.f, 0.f, .5f));
         }
 
@@ -511,7 +538,7 @@ class BotOverlay : public CCNode {
                 for (int i = 1; i <= 16; i++) {
                     float angle = i * 6.2831853f / 16;
                     CCPoint point { center.x + radius * std::cos(angle), center.y + radius * std::sin(angle) };
-                    m_path->drawSegment(last, point, .4f, color);
+                    m_path->drawSegment(last, point, Bot::get().hitboxWidth / 10.f, color);
                     last = point;
                 }
             }
