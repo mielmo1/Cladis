@@ -31,7 +31,7 @@ bool Bot::save() {
         }
         fx.push(row);
     }
-    auto json = matjson::makeObject({ { "inputs", in }, { "fixes", fx }, { "tps", tpsBypass ? tps : 240 } });
+    auto json = matjson::makeObject({ { "inputs", in }, { "fixes", fx } });
     auto dir = Mod::get()->getSaveDir() / "macros";
     if (!file::createDirectoryAll(dir)) return false;
     return file::writeString(dir / (name + ".json"), json.dump(matjson::NO_INDENTATION)).isOk();
@@ -57,9 +57,6 @@ bool Bot::load(std::string const& macro) {
         fixes[(int)r[0].asInt().unwrapOr(0)] = f;
     }
     name = macro;
-    int rate = static_cast<int>(json["tps"].asInt().unwrapOr(240));
-    tpsBypass = rate != 240;
-    if (tpsBypass) tps = rate;
     return !inputs.empty();
 }
 
@@ -103,7 +100,7 @@ namespace {
         sync("trail", b.showTrail, save); sync("no-death-effect", b.noDeathEffect, save);
         sync("futuristic", b.futuristic, save); sync("hitbox-width", b.hitboxWidth, save);
         sync("trail-length", b.trailLength, save);
-        sync("tps-rate", b.tps, save); sync("swift-auto", b.swiftAuto, save);
+        sync("swift-auto", b.swiftAuto, save);
         sync("frame-fixes", b.frameFixes, save);
         sync("flip-before", b.flipBefore, save); sync("flip-length", b.flipLength, save);
         sync("flip-swift", b.flipSwift, save); sync("flip-both", b.flipBoth, save);
@@ -305,13 +302,6 @@ class BotMenu : public geode::Popup {
                 number("Speed", fmt::format("{:.1f}x", bot.speed), row(),
                     [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
                     [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
-            }
-            toggle("TPS Bypass (beta)", bot.tpsBypass, 2, row(), [&bot] {
-                bot.tpsBypass = !bot.tpsBypass;
-                if (bot.tpsBypass) bot.assisted = true;
-            });
-            if (bot.tpsBypass) {
-                stepper("TPS", bot.tps, 240, 960, 60, row(), fmt::format("{}", bot.tps));
             }
             float bottom = row();
             auto input = TextInput::create(200.f, "Macro name");
