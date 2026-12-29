@@ -181,10 +181,36 @@ namespace {
         sync("finder-fast", f.fast, save); sync("finder-budget", f.budget, save);
     }
 
-    CCLayerColor* box(float w, float h, ccColor4B color) {
-        auto node = CCLayerColor::create(color, w, h);
+    ccColor4F toFloat(ccColor4B c, float alpha) {
+        return { c.r / 255.f, c.g / 255.f, c.b / 255.f, alpha };
+    }
+
+    CCDrawNode* canvas() {
+        auto draw = CCDrawNode::create();
+        draw->setBlendFunc({ GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA });
+        return draw;
+    }
+
+    // a panel with two cut corners and a glowing edge (plain rectangle with the theme off)
+    CCNode* box(float w, float h, ccColor4B color) {
+        auto node = CCNode::create();
+        node->setContentSize({ w, h });
         node->ignoreAnchorPointForPosition(false);
         node->setAnchorPoint({ .5f, .5f });
+        auto draw = canvas();
+        node->addChild(draw, -1);
+
+        bool neon = Bot::get().futuristic;
+        float cut = neon ? std::min({ 9.f, h * .35f, w * .35f }) : 0.f;
+        CCPoint points[6] = { { cut, 0 }, { w, 0 }, { w, h - cut }, { w - cut, h }, { 0, h }, { 0, cut } };
+        float alpha = color.a / 255.f;
+        bool edged = neon && w > 8 && h > 8;
+        auto edge = toFloat(accent(), edged ? alpha * .85f : 0.f);
+        draw->drawPolygon(points, 6, toFloat(color, alpha), edged ? .5f : 0.f, edge);
+        if (edged) {
+            auto glow = toFloat(accent(), alpha * .16f);
+            for (int i = 0; i < 6; i++) draw->drawSegment(points[i], points[(i + 1) % 6], 1.8f, glow);
+        }
         return node;
     }
 
@@ -826,21 +852,44 @@ class BotMenu : public geode::Popup {
             node->setPosition({ x, y });
             m_page->addChild(node);
         };
+        m_bgSprite->setOpacity(bot.futuristic ? 0 : 248);
+        if (bot.futuristic) {
+            auto frame = box(440, 280, { 12, 8, 30, 248 });
+            frame->setPosition({ 220, 140 });
+            m_page->addChild(frame, -3);
+
+            auto lines = canvas();
+            auto faint = toFloat(accent(), .07f);
+            for (float x = 20; x < 440; x += 20) lines->drawSegment({ x, 6 }, { x, 250 }, .3f, faint);
+            for (float y = 20; y < 250; y += 20) lines->drawSegment({ 6, y }, { 434, y }, .3f, faint);
+            auto bright = toFloat(accent(), 1.f);
+            for (float x : { 5.f, 435.f }) {
+                for (float y : { 5.f, 275.f }) {
+                    lines->drawSegment({ x, y }, { x + (x < 220 ? 22.f : -22.f), y }, 1.f, bright);
+                    lines->drawSegment({ x, y }, { x, y + (y < 140 ? 22.f : -22.f) }, 1.f, bright);
+                }
+            }
+            m_page->addChild(lines, -2);
+
+            auto glow = accent();
+            glow.a = 45;
+            auto scan = box(424, 3, glow);
+            scan->setPosition({ 220, 250 });
+            scan->runAction(CCRepeatForever::create(CCSequence::create(
+                CCMoveTo::create(4.f, { 220, 14 }), CCMoveTo::create(0.f, { 220, 250 }), nullptr)));
+            m_page->addChild(scan, -1);
+        }
         bar(58, 130, 100, 240, panel());
         bar(220, 252, 424, 2, accent());
-        if (bot.futuristic) {
-            auto glow = accent();
-            glow.a = 70;
-            bar(220, 252, 424, 6, glow);
-            bar(220, 278, 420, 2, accent());
-            bar(220, 2, 420, 2, accent());
-            bar(2, 140, 2, 264, accent());
-            bar(438, 140, 2, 264, accent());
-        }
 
-        char const* tabs[] = { "Main", "Macros", "Tools", "Style", "Buttons", "Visuals" };
-        for (int i = 0; i < 6; i++) {
-            auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; }));
+        char const* tabs[] = { "Main", "Macros", "Tools", "Style", "Buttons", "Visuals", "Keys" };
+#ifdef GEODE_IS_DESKTOP
+        int tabCount = 7;
+#else
+        int tabCount = 6;
+#endif
+        for (int i = 0; i < tabCount; i++) {
+            auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; g_waiting = -1; }));
             tab->setPosition({ 58.f, 231.f - i * 28.f });
             m_menu->addChild(tab);
         }
@@ -939,6 +988,17 @@ class BotMenu : public geode::Popup {
             }
             toggle("No Death Effect", bot.noDeathEffect, 2, row(), [&bot] { bot.noDeathEffect = !bot.noDeathEffect; });
         }
+        else if (m_tab == 6) {
+            text("Click an action, then press a key", 271, 236, .3f);
+            for (int i = 0; i < ACTIONS; i++) {
+                auto key = boundKey(i);
+                auto title = std::string(ACTIONS_NAMES[i]) + ": "
+                    + (g_waiting == i ? "press a key" : key.empty() ? "none" : key);
+                add(title.c_str(), g_waiting == i, i % 2 ? 350.f : 192.f, 206.f - (i / 2) * 32.f, 150,
+                    [i] { g_waiting = i; });
+            }
+            text("Esc or Backspace clears a key", 271, 34, .24f);
+        }
         text(fmt::format("{}  |  {}  |  {} inputs",
             bot.mode == Mode::Record ? "RECORDING" : bot.mode == Mode::Play ? "PLAYING" : "IDLE",
             bot.name, bot.inputs.size()), 271, 8, .22f);
@@ -947,6 +1007,10 @@ class BotMenu : public geode::Popup {
 
 public:
     void close() { this->onClose(nullptr); }
+    void onClose(CCObject* sender) override {
+        g_waiting = -1;
+        Popup::onClose(sender);
+    }
     void redraw() { this->rebuild(); }
     int bindableAt(CCPoint const& world) { return actionAt(m_menu, world); }
 

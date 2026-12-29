@@ -15,10 +15,14 @@ If the build fails, copy the red error text and send it back to me.
 ## Use
 Left buttons: REC, PLAY, STOP, FLIP, PATH. Right buttons (MENU, STEP) are off
 by default: turn them on in the Buttons tab. The pause menu has a BOT button.
-PC keys: F menu, R record, P play, K stepper, G next frame.
+PC keys: C steps forward (hold to keep stepping), V toggles frame advance.
+To give a button its own key, use Menu > Keys, or right-click it (in the level, or in the Buttons
+tab), then press the key. Esc clears it. No other keys are set to begin with.
+On phones, use Buttons > Move Buttons to drag and resize the side buttons.
 
 To record: enter practice mode, press REC, place checkpoints, finish the level.
-The macro saves automatically. Then restart in normal mode and press PLAY.
+The macro saves automatically, under a new name (such as `my macro v2`) if the
+name is already taken. Then restart in normal mode and press PLAY.
 
 **Flip on Death:** alternates on each death: one respawn clicks and holds, the
 next doesn't. Options in the Clicks tab: Swift (click and instantly release on
@@ -32,7 +36,7 @@ but are written separately. Turn off the matching options there if you run both.
 Flip tab: how long before your death point it flips, and how long it holds.
 240 ticks = 1 second. Style tab: color, button size, opacity, position and
 trajectory. Buttons tab: which in-level buttons show. Tools and Clicks tabs:
-click timing, speed, step size and fly tolerance. Keys are changed in Geode's
+click timing, speed, step size and fly tolerance. The two keys can be changed in Geode's
 mod settings. Your choices are saved.
 
 ## Pathfinder
@@ -41,13 +45,17 @@ holding or releasing at each step, and on death goes back and tries the other
 choice. A finished run is saved as `pathfinder`. Don't tap or restart while it
 searches.
 
-- **Lookahead (5):** how many clicks back it may change.
-- **Auto Widen:** if all of those fail, reach further back instead of stopping.
-- **Ticks per click (8):** 240 ticks = 1 second. Lower finds tighter timings but
-  searches far longer.
+- **Fast Restart (on):** resumes each attempt from a saved point instead of the
+  start. A finished path is checked from the start; if it fails, the search carries
+  on with full replays.
+- **Search time (100ms):** how long it searches between drawn frames. Higher is
+  a bit faster, but the screen and STOP button react more slowly.
+- **Backstep and Precision:** how far before a death it tries, and the gap between
+  the timings it tries.
 
 Worst case doubles with every extra click, so hard sections can take hours or
-never finish. Classic levels only, not platformer. It keeps the last 300 choices.
+never finish. Classic levels only, not platformer. Its restarts do not count towards your
+level or profile attempts; the progress screen counts them as tries.
 
 In Eclipse, turn off noclip, autoclicker, bot and instant-respawn style options
 while searching.
