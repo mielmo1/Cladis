@@ -229,6 +229,167 @@ $on_mod(Loaded) {
     syncSettings(false);
 }
 
+// ---------- button layout and keys ----------
+namespace {
+    constexpr int ACTIONS = 10;
+    constexpr char const* ACTIONS_NAMES[ACTIONS] = {
+        "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP", "NEXT", "BACK", "HOLD" };
+    int g_waiting = -1;         // button waiting for a key after a right click
+
+    std::string savedName(char const* what, int i) { return fmt::format("{}-{}", what, i); }
+    std::string boundKey(int i) { return Mod::get()->getSavedValue<std::string>(savedName("bind", i), ""); }
+    void setBoundKey(int i, std::string const& key) { Mod::get()->setSavedValue<std::string>(savedName("bind", i), key); }
+
+    // where a button goes if the player has not dragged it anywhere
+    CCPoint defaultSpot(int i) {
+        auto& bot = Bot::get();
+        auto size = CCDirector::get()->getWinSize();
+        float left = bot.buttonEdge, right = size.width - bot.buttonEdge;
+        float mid = size.height / 2 + bot.buttonHeight;
+        float gap = 26.f * bot.buttonSize / 100.f;
+        if (i == 7) return { right, mid - gap };
+        if (i == 9) return { right, mid - gap * 2 };
+        if (i == 8) return { right, mid - gap * 3 };
+        int above = 0;
+        for (int bit = i < 5 ? 0 : 5; bit < i; bit++) if (bot.buttons & (1 << bit)) above++;
+        return { i < 5 ? left : right, mid + gap * 2 - gap * above };
+    }
+
+    // positions are saved as a fraction of the screen, so they fit any device
+    CCPoint spot(int i) {
+        auto x = Mod::get()->getSavedValue<double>(savedName("pos-x", i), -1.0);
+        auto y = Mod::get()->getSavedValue<double>(savedName("pos-y", i), -1.0);
+        if (x < 0 || y < 0) return defaultSpot(i);
+        auto size = CCDirector::get()->getWinSize();
+        return { static_cast<float>(x * size.width), static_cast<float>(y * size.height) };
+    }
+
+    int ownSize(int i) { return static_cast<int>(Mod::get()->getSavedValue<int>(savedName("scale", i), 100)); }
+    float buttonScale(int i) { return Bot::get().buttonSize / 100.f * ownSize(i) / 100.f; }
+
+    void resetPlacement() {
+        for (int i = 0; i < ACTIONS; i++) {
+            Mod::get()->setSavedValue<double>(savedName("pos-x", i), -1.0);
+            Mod::get()->setSavedValue<double>(savedName("pos-y", i), -1.0);
+            Mod::get()->setSavedValue<int>(savedName("scale", i), 100);
+        }
+    }
+
+    int actionAt(CCMenu* menu, CCPoint const& world) {
+        if (!menu) return -1;
+        auto local = menu->convertToNodeSpace(world);
+        for (int i = 0; i < ACTIONS; i++) {
+            auto node = menu->getChildByID(savedName("action", i));
+            if (node && node->boundingBox().containsPoint(local)) return i;
+        }
+        return -1;
+    }
+}
+
+// drag the side buttons anywhere; tap one and use - / + to resize it
+class LayoutEditor : public geode::Popup {
+    CCNode* m_items[ACTIONS] = {};
+    CCNode* m_holder = nullptr;
+    int m_selected = -1;
+    bool m_dragging = false;
+    CCPoint m_offset;
+
+    bool init() {
+        auto size = CCDirector::get()->getWinSize();
+        if (!Popup::init(size.width, size.height, "square02b_001.png")) return false;
+        m_bgSprite->setColor({ 16, 7, 34 });
+        m_bgSprite->setOpacity(240);
+        m_closeBtn->setVisible(false);
+        m_mainLayer->addChild(label("Drag to move. Tap, then - / + to resize.", size.width / 2, size.height - 20, .35f));
+        m_holder = CCNode::create();
+        m_mainLayer->addChild(m_holder);
+
+        auto menu = CCMenu::create();
+        menu->setPosition({ 0, 0 });
+        m_mainLayer->addChild(menu, 2);
+        auto control = [&](char const* title, float x, geode::Function<void()> fn) {
+            auto btn = button(title, false, 56, 28, 255, std::move(fn));
+            btn->setPosition({ size.width / 2 + x, 24 });
+            menu->addChild(btn);
+        };
+        control("-", -96, [this] { this->resize(-10); });
+        control("+", -32, [this] { this->resize(10); });
+        control("Reset", 32, [this] { resetPlacement(); m_selected = -1; this->repaint(); });
+        control("Done", 96, [this] { this->onClose(nullptr); });
+        this->repaint();
+        handleTouchPriority(this);
+        return true;
+    }
+
+    void resize(int by) {
+        if (m_selected < 0) return;
+        Mod::get()->setSavedValue<int>(savedName("scale", m_selected), std::clamp(ownSize(m_selected) + by, 50, 300));
+        this->repaint();
+    }
+
+    void repaint() {
+        auto& bot = Bot::get();
+        m_holder->removeAllChildren();
+        for (int i = 0; i < ACTIONS; i++) {
+            m_items[i] = nullptr;
+            if (i < 7 && !(bot.buttons & (1 << i))) continue;
+            if ((i == 5 || i == 6) && !bot.rightButtons) continue;
+            float scale = buttonScale(i);
+            auto node = box(40 * scale, 22 * scale, i == m_selected ? accent() : idle());
+            auto name = label(ACTIONS_NAMES[i], 20 * scale, 11 * scale + 1, .36f);
+            name->limitLabelWidth(40 * scale - 4, .36f * scale, .1f);
+            node->addChild(name);
+            node->setPosition(m_mainLayer->convertToNodeSpace(spot(i)));
+            m_holder->addChild(node);
+            m_items[i] = node;
+        }
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        auto point = m_mainLayer->convertToNodeSpace(touch->getLocation());
+        for (int i = 0; i < ACTIONS; i++) {
+            if (!m_items[i] || !m_items[i]->boundingBox().containsPoint(point)) continue;
+            m_selected = i;
+            m_dragging = true;
+            this->repaint();
+            m_offset = ccpSub(m_items[i]->getPosition(), point);
+            break;
+        }
+        return true;
+    }
+
+    void ccTouchMoved(CCTouch* touch, CCEvent*) override {
+        if (!m_dragging || m_selected < 0 || !m_items[m_selected]) return;
+        auto point = m_mainLayer->convertToNodeSpace(touch->getLocation());
+        m_items[m_selected]->setPosition(ccpAdd(point, m_offset));
+    }
+
+    void ccTouchEnded(CCTouch*, CCEvent*) override { this->drop(); }
+    void ccTouchCancelled(CCTouch*, CCEvent*) override { this->drop(); }
+
+    void drop() {
+        if (!m_dragging || m_selected < 0 || !m_items[m_selected]) return;
+        m_dragging = false;
+        auto size = CCDirector::get()->getWinSize();
+        auto world = m_mainLayer->convertToWorldSpace(m_items[m_selected]->getPosition());
+        Mod::get()->setSavedValue<double>(savedName("pos-x", m_selected), std::clamp(world.x / size.width, 0.f, 1.f));
+        Mod::get()->setSavedValue<double>(savedName("pos-y", m_selected), std::clamp(world.y / size.height, 0.f, 1.f));
+    }
+
+    void onClose(CCObject* sender) override {
+        Bot::get().revision++; // redraw the in-level buttons
+        Popup::onClose(sender);
+    }
+
+public:
+    static LayoutEditor* create() {
+        auto ret = new LayoutEditor();
+        if (ret->init()) { ret->autorelease(); return ret; }
+        delete ret;
+        return nullptr;
+    }
+};
+
 // ---------- menu window ----------
 class BotMenu : public geode::Popup {
     CCNode* m_page = nullptr;
@@ -273,7 +434,7 @@ class BotMenu : public geode::Popup {
     }
 
     // label on the left, check square on the right. column 2 = full width
-    void toggle(char const* title, bool on, int column, float y, geode::Function<void()> fn) {
+    CCMenuItemSpriteExtra* toggle(char const* title, bool on, int column, float y, geode::Function<void()> fn) {
         float width = column == 2 ? 308.f : 150.f;
         auto row = box(width, 25, panel());
         auto name = label(title, 9, 14, .34f);
@@ -291,6 +452,7 @@ class BotMenu : public geode::Popup {
         auto btn = clickable(row, wrap(std::move(fn)));
         btn->setPosition({ column == 0 ? 192.f : column == 1 ? 350.f : 271.f, y });
         m_menu->addChild(btn);
+        return btn;
     }
 
     void number(char const* title, std::string const& value, float y,
@@ -721,6 +883,7 @@ class BotMenu : public geode::Popup {
                 196, 228, 140, [&bot] { bot.accent = (bot.accent + 1) % 6; });
             add("Reset Layout", false, 346, 228, 140, [&bot] {
                 bot.buttonSize = 100; bot.buttonAlpha = 50; bot.buttonEdge = 26; bot.buttonHeight = 0;
+                resetPlacement();
             });
             float y = 192;
             auto row = [&y] { float current = y; y -= 32; return current; };
@@ -741,9 +904,18 @@ class BotMenu : public geode::Popup {
                 // MENU and STEP belong to the right side
                 int count = bot.rightButtons ? 7 : 5;
                 for (int i = 0; i < count; i++) {
-                    toggle(names[i], bot.buttons & (1 << i), i % 2, 154.f - (i / 2) * 34.f,
+                    auto title = std::string(names[i]);
+#ifdef GEODE_IS_DESKTOP
+                    if (auto key = boundKey(i); !key.empty()) title += " [" + key + "]";
+#endif
+                    auto row = toggle(title.c_str(), bot.buttons & (1 << i), i % 2, 156.f - (i / 2) * 30.f,
                         [&bot, i] { bot.buttons ^= (1 << i); });
+                    row->setID(savedName("action", i));
                 }
+                add("Move Buttons", false, 271, 34, 160, [] { LayoutEditor::create()->show(); });
+#ifdef GEODE_IS_DESKTOP
+                text("Right-click a button to set its key", 271, 16, .22f);
+#endif
             }
         }
         else if (m_tab == 5) {
@@ -775,6 +947,8 @@ class BotMenu : public geode::Popup {
 
 public:
     void close() { this->onClose(nullptr); }
+    void redraw() { this->rebuild(); }
+    int bindableAt(CCPoint const& world) { return actionAt(m_menu, world); }
 
     static BotMenu* create() {
         auto ret = new BotMenu();
@@ -835,11 +1009,12 @@ class BotOverlay : public CCNode {
         return true;
     }
 
-    void add(char const* title, bool active, float x, float y, geode::Function<void()> fn) {
-        auto& bot = Bot::get();
-        float scale = bot.buttonSize / 100.f;
-        auto btn = button(title, active, 40 * scale, 22 * scale, bot.buttonAlpha * 255 / 100, std::move(fn));
-        btn->setPosition({ x, y });
+    void add(int action, bool active, geode::Function<void()> fn) {
+        float scale = buttonScale(action);
+        auto btn = button(ACTIONS_NAMES[action], active, 40 * scale, 22 * scale,
+            Bot::get().buttonAlpha * 255 / 100, std::move(fn));
+        btn->setPosition(spot(action));
+        btn->setID(savedName("action", action));
         m_menu->addChild(btn);
     }
 
@@ -984,45 +1159,41 @@ class BotOverlay : public CCNode {
 
     void build() {
         auto& bot = Bot::get();
-        auto size = CCDirector::get()->getWinSize();
-        float left = bot.buttonEdge, right = size.width - bot.buttonEdge;
-        float mid = size.height / 2 + bot.buttonHeight;
-        float gap = 26.f * bot.buttonSize / 100.f;
         m_menu->removeAllChildren();
 
-        float y = mid + gap * 2;
-        auto side = [&](int bit, char const* title, bool active, float x, geode::Function<void()> fn) {
-            if (!(bot.buttons & (1 << bit))) return;
-            add(title, active, x, y, std::move(fn));
-            y -= gap;
+        auto side = [&](int bit, bool active, geode::Function<void()> fn) {
+            if (bot.buttons & (1 << bit)) add(bit, active, std::move(fn));
         };
-        side(0, "REC", bot.mode == Mode::Record, left, [&bot] { bot.startRecording(); });
-        side(1, "PLAY", bot.mode == Mode::Play, left, [&bot] { bot.startPlaying(); });
-        side(2, "STOP", false, left, [&bot] { bot.stop(); });
-        side(3, "FLIP", bot.flipOnDeath, left, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
-        side(4, "PATH", bot.finder.active, left, [&bot] {
-            bot.finder.active ? bot.stop() : bot.startFinder();
-        });
+        side(0, bot.mode == Mode::Record, [&bot] { bot.startRecording(); });
+        side(1, bot.mode == Mode::Play, [&bot] { bot.startPlaying(); });
+        side(2, false, [&bot] { bot.stop(); });
+        side(3, bot.flipOnDeath, [&bot] { bot.flipOnDeath = !bot.flipOnDeath; });
+        side(4, bot.finder.active, [&bot] { bot.finder.active ? bot.stop() : bot.startFinder(); });
 
         if (bot.rightButtons) {
-            y = mid + gap * 2;
-            side(5, "MENU", false, right, [] { pauseAndOpen(); });
-            side(6, "STEP", bot.stepper, right, [] { toggleStepper(); });
+            side(5, false, [] { pauseAndOpen(); });
+            side(6, bot.stepper, [] { toggleStepper(); });
         }
         if (bot.stepper) {
-            add("NEXT", false, right, mid - gap, [&bot] { bot.stepOnce = true; });
-            add("BACK", false, right, mid - gap * 3, [&bot] { bot.backstep(); });
-            add("HOLD", m_holding, right, mid - gap * 2, [this] {
-                m_holding = !m_holding;
-                // counts as a real press so it survives respawns and recording
-                if (auto pl = PlayLayer::get()) pl->handleButton(m_holding, 1, true);
-            });
+            add(7, false, [&bot] { bot.stepOnce = true; });
+            add(8, false, [&bot] { bot.backstep(); });
+            add(9, m_holding, [this] { this->toggleHold(); });
         }
     }
 
 public:
     // the pause menu sits above us, so stop taking touches while it is open
     void disableButtons() { m_menu->setEnabled(false); }
+
+    void toggleHold() {
+        m_holding = !m_holding;
+        // counts as a real press so it survives respawns and recording
+        if (auto pl = PlayLayer::get()) pl->handleButton(m_holding, 1, true);
+    }
+
+    int bindableAt(CCPoint const& world) {
+        return this->isVisible() && m_menu->isVisible() && m_menu->isEnabled() ? actionAt(m_menu, world) : -1;
+    }
 
     static BotOverlay* create() {
         auto ret = new BotOverlay();
@@ -1054,7 +1225,81 @@ class $modify(BotPauseLayer, PauseLayer) {
     }
 };
 
+namespace {
+    BotOverlay* currentOverlay() {
+        auto pl = PlayLayer::get();
+        return pl && pl->m_uiLayer ? pl->m_uiLayer->getChildByType<BotOverlay>(0) : nullptr;
+    }
+
+    void runAction(int action) {
+        auto& b = Bot::get();
+        switch (action) {
+            case 0: b.mode == Mode::Record ? b.stop() : b.startRecording(); break;
+            case 1: b.mode == Mode::Play ? b.stop() : b.startPlaying(); break;
+            case 2: b.stop(); break;
+            case 3: b.flipOnDeath = !b.flipOnDeath; break;
+            case 4: b.finder.active ? b.stop() : b.startFinder(); break;
+            case 5: pauseAndOpen(); break;
+            case 6: toggleStepper(); break;
+            case 7: if (b.stepper) b.stepOnce = true; break;
+            case 8: if (b.stepper) b.backstep(); break;
+            case 9: if (b.stepper) { if (auto overlay = currentOverlay()) overlay->toggleHold(); } break;
+        }
+    }
+}
+
 $execute {
+#ifdef GEODE_IS_DESKTOP
+    // right click a button, then press the key you want for it
+    MouseInputEvent().listen([](MouseInputData& data) {
+        if (data.button != MouseInputData::Button::Right || data.action != MouseInputData::Action::Press) return false;
+        if (!PlayLayer::get()) return false;
+        int action = -1;
+        if (auto menu = CCScene::get()->getChildByType<BotMenu>(0)) action = menu->bindableAt(getMousePos());
+        else if (auto overlay = currentOverlay()) action = overlay->bindableAt(getMousePos());
+        if (action < 0) return false;
+        g_waiting = action;
+        notify(fmt::format("Press a key for {} (Esc clears it)", ACTIONS_NAMES[action]));
+        return true;
+    }, Priority::VeryEarly).leak();
+
+    KeyboardInputEvent().listen([](KeyboardInputData& data) {
+        if (data.action != KeyboardInputData::Action::Press) return false;
+        auto pl = PlayLayer::get();
+        if (!pl) { g_waiting = -1; return false; }
+        Keybind pressed(data.key, data.modifiers);
+        auto menu = CCScene::get()->getChildByType<BotMenu>(0);
+
+        if (g_waiting >= 0) {
+            int action = g_waiting;
+            g_waiting = -1;
+            if (data.key == KEY_Escape || data.key == KEY_Backspace) setBoundKey(action, "");
+            else {
+                for (auto setting : { "key-advance-step", "key-advance-toggle" }) {
+                    auto taken = Mod::get()->getSettingValue<std::vector<Keybind>>(setting);
+                    if (std::find(taken.begin(), taken.end(), pressed) != taken.end()) {
+                        notify("That key is used by frame advance");
+                        return true;
+                    }
+                }
+                auto key = pressed.toString();
+                for (int i = 0; i < ACTIONS; i++) if (boundKey(i) == key) setBoundKey(i, "");
+                setBoundKey(action, key);
+                notify(fmt::format("{} is now {}", ACTIONS_NAMES[action], key));
+            }
+            if (menu) menu->redraw();
+            return true;
+        }
+
+        if (menu || pl->m_isPaused || CCIMEDispatcher::sharedDispatcher()->hasDelegate()) return false;
+        auto key = pressed.toString();
+        for (int i = 0; i < ACTIONS; i++) {
+            if (boundKey(i) == key) { runAction(i); return true; }
+        }
+        return false;
+    }, Priority::VeryEarly).leak();
+#endif
+
     auto bind = [](std::string key, void (*fn)(), bool holdable = false) {
         listenForKeybindSettingPresses(std::move(key), [fn, holdable](Keybind const&, bool down, bool repeat, double) {
             // don't fire while the window is open (you may be typing a macro name)
@@ -1062,20 +1307,7 @@ $execute {
             if (down && (holdable || !repeat) && pl && !pl->m_isPaused && !CCScene::get()->getChildByType<BotMenu>(0)) fn();
         });
     };
-    // listen to the keyboard directly, ahead of other mods' binds on the same key
-    KeyboardInputEvent().listen([](KeyboardInputData& data) {
-        if (data.action != KeyboardInputData::Action::Press || !PlayLayer::get()) return false;
-        if (CCIMEDispatcher::sharedDispatcher()->hasDelegate()) return false; // typing
-        Keybind pressed(data.key, data.modifiers);
-        auto binds = Mod::get()->getSettingValue<std::vector<Keybind>>("key-open");
-        if (std::find(binds.begin(), binds.end(), pressed) == binds.end()) return false;
-        if (auto menu = CCScene::get()->getChildByType<BotMenu>(0)) menu->close();
-        else pauseAndOpen();
-        return true;
-    }, Priority::VeryEarly).leak();
-    bind("key-record", [] { auto& b = Bot::get(); b.mode == Mode::Record ? b.stop() : b.startRecording(); });
-    bind("key-play", [] { auto& b = Bot::get(); b.mode == Mode::Play ? b.stop() : b.startPlaying(); });
-    bind("key-step", [] { toggleStepper(); });
-    bind("key-next", [] { auto& b = Bot::get(); if (b.stepper) b.stepOnce = true; }, true);
-    bind("key-back", [] { Bot::get().backstep(); }, true);
+    // new setting names, so keys saved by older versions cannot override these
+    bind("key-advance-step", [] { auto& b = Bot::get(); if (b.stepper) b.stepOnce = true; }, true);
+    bind("key-advance-toggle", [] { toggleStepper(); });
 }
