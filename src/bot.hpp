@@ -24,26 +24,21 @@ struct State {
     geode::Ref<CheckpointObject> checkpoint;
 };
 
-// depth-first search over hold/release choices, one practice checkpoint per choice
+// Every attempt replays from the start with a list of timed presses, so it is
+// exactly repeatable. On death, try a new press some way before the death point.
 struct Finder {
-    struct Node : State {
-        bool flipped = false;
-        std::string key;    // game state when the choice was made
-    };
-    bool active = false;
-    bool retry = false;         // go back after the current frame
-    std::unordered_set<std::string> dead; // states that already failed both ways
-    bool replay = false;        // re-apply the newest choice after a respawn
-    bool autoWiden = true;      // reach further back when the lookahead runs out
-    int lookahead = 5;          // how many clicks back it may change
-    int interval = 8;           // ticks per choice (240 = 1 second)
-    int speed = 8;              // game updates per frame
+    struct Press { int start, hold; };
+    struct Node { int death; int next; };   // where we died, which option is next
 
-    std::deque<Node> nodes;     // matches the checkpoint list
-    int dropped = 0, best = 0, window = 5, attempts = 0;
-    int since = 0;              // steps since the last choice
-    int stale = 0, jumps = 0;   // deaths without progress, and jumps back so far
+    bool active = false;
+    int backstep = 120;         // how far before a death to try (240 = 1 second)
+    int interval = 4;           // gap between the timings it tries
+
+    std::vector<Press> path;
+    std::vector<Node> nodes;
+    int step = 0, reach = 120, attempts = 0;
     float bestPercent = 0;
+    std::string trying;         // shown on the progress screen
 };
 
 struct Bot {
