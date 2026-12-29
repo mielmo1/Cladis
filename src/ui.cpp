@@ -5,6 +5,7 @@
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/file.hpp>
+#include <asp/fs/fs.hpp>
 #include <Geode/utils/Keyboard.hpp>
 #include <Geode/loader/Priority.hpp>
 #include <algorithm>
@@ -168,6 +169,11 @@ class BotMenu : public geode::Popup {
     CCMenu* m_menu = nullptr;
     int m_tab = 0;
     int m_listPage = 0;
+    int m_utilPage = 0;
+    int m_view = 0;             // macros tab: 0 list, 1 one macro, 2 editor
+    int m_editPage = 0, m_editStep = 1;
+    bool m_confirmDelete = false;
+    std::string m_selected, m_rename;
 
     bool init() {
         if (!Popup::init(440.f, 280.f, "square02b_001.png")) return false;
@@ -245,6 +251,238 @@ class BotMenu : public geode::Popup {
         add(">>", false, 399, y, 24, change(big));
     }
 
+    void pager(int& page, int pages, float y) {
+        page = std::clamp(page, 0, pages - 1);
+        if (pages < 2) return;
+        add("<", false, 200, y, 40, [&page] { page--; });
+        text(fmt::format("{}/{}", page + 1, pages), 271, y);
+        add(">", false, 342, y, 40, [&page] { page++; });
+    }
+
+    void nameBox(std::string const& value, float y, geode::Function<void(std::string const&)> changed) {
+        auto input = TextInput::create(230.f, "Macro name");
+        input->setCommonFilter(CommonFilter::Name);
+        input->setString(value);
+        input->setCallback(std::move(changed));
+        input->setScale(.8f);
+        input->setPosition({ 215, y });
+        m_page->addChild(input);
+    }
+
+    void removeMacro(std::string const& macro) {
+        auto path = Mod::get()->getSaveDir() / "macros" / (macro + ".json");
+        if (asp::fs::removeFile(path).isErr()) notify("Could not delete " + macro);
+    }
+
+    // editing changes the timing, so recorded positions after it no longer apply
+    static void forgetFixesFrom(int tick) {
+        auto& fixes = Bot::get().fixes;
+        fixes.erase(fixes.lower_bound(tick), fixes.end());
+    }
+
+    static void sortInputs() {
+        auto& inputs = Bot::get().inputs;
+        std::stable_sort(inputs.begin(), inputs.end(),
+            [](Input const& a, Input const& b) { return a.tick < b.tick; });
+    }
+
+    void macroList() {
+        auto& bot = Bot::get();
+        nameBox(bot.name, 228, [&bot](std::string const& s) { bot.name = s.empty() ? "my macro" : s; });
+        add("Save", false, 385, 228, 70, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
+
+        auto files = Bot::list();
+        int pages = std::max<int>(1, (files.size() + 4) / 5);
+        if (files.empty()) text("No saved macros yet", 271, 150);
+        m_listPage = std::clamp(m_listPage, 0, pages - 1);
+        for (int i = 0; i < 5 && m_listPage * 5 + i < (int)files.size(); i++) {
+            auto file = files[m_listPage * 5 + i];
+            add(file.c_str(), file == bot.name, 271, 192.f - i * 31.f, 290, [this, file] {
+                m_selected = m_rename = file;
+                m_confirmDelete = false;
+                m_view = 1;
+            });
+        }
+        pager(m_listPage, pages, 34);
+    }
+
+    void macroActions() {
+        auto& bot = Bot::get();
+        text(m_selected, 271, 230, .45f);
+        auto load = [this, &bot] {
+            bool ok = bot.load(m_selected);
+            if (!ok) notify("Could not load " + m_selected);
+            return ok;
+        };
+        add("Load", false, 196, 196, 140, [this, load]() mutable { if (load()) notify("Loaded " + m_selected); });
+        add("Play", false, 346, 196, 140, [&bot, load]() mutable { if (load()) bot.startPlaying(); });
+        add("Edit", false, 196, 162, 140, [this, load]() mutable {
+            if (load()) { m_view = 2; m_editPage = 0; }
+        });
+        add("Duplicate", false, 346, 162, 140, [this, &bot, load]() mutable {
+            if (!load()) return;
+            bot.name = m_selected + " copy";
+            notify(bot.save() ? "Copied" : "Copy failed");
+            m_view = 0;
+        });
+        nameBox(m_rename, 124, [this](std::string const& s) { m_rename = s; });
+        add("Rename", false, 385, 124, 70, [this, &bot, load]() mutable {
+            if (m_rename.empty() || m_rename == m_selected) return;
+            auto files = Bot::list();
+            if (std::find(files.begin(), files.end(), m_rename) != files.end()) return notify("That name is taken");
+            if (!load()) return;
+            bot.name = m_rename;
+            if (!bot.save()) return notify("Rename failed");
+            removeMacro(m_selected);
+            m_selected = m_rename;
+        });
+        add(m_confirmDelete ? "Tap again to delete" : "Delete", m_confirmDelete, 271, 84, 200, [this] {
+            if (!m_confirmDelete) { m_confirmDelete = true; return; }
+            removeMacro(m_selected);
+            m_confirmDelete = false;
+            m_view = 0;
+        });
+        add("Back", false, 271, 40, 100, [this] { m_view = 0; });
+    }
+
+    void macroEditor() {
+        auto& bot = Bot::get();
+        add("Back", false, 162, 232, 64, [this] { m_view = 1; });
+        add("Save", false, 234, 232, 64, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
+        add(fmt::format("Step {}t", m_editStep).c_str(), false, 310, 232, 76, [this] {
+            m_editStep = m_editStep == 1 ? 10 : m_editStep == 10 ? 60 : 1;
+        });
+        add("+ Click", false, 390, 232, 72, [this, &bot] {
+            int tick = bot.inputs.empty() ? 60 : bot.inputs.back().tick + 24;
+            forgetFixesFrom(tick);
+            bot.inputs.push_back({ tick, 1, true, true });
+            bot.inputs.push_back({ tick + 6, 1, true, false });
+            m_editPage = 100000; // show the new click
+        });
+
+        int count = static_cast<int>(bot.inputs.size());
+        int pages = std::max(1, (count + 4) / 5);
+        m_editPage = std::clamp(m_editPage, 0, pages - 1);
+        if (!count) text("This macro has no inputs", 271, 150);
+        for (int row = 0; row < 5 && m_editPage * 5 + row < count; row++) {
+            int i = m_editPage * 5 + row;
+            float y = 198.f - row * 31.f;
+            auto const& in = bot.inputs[i];
+            auto back = box(308, 27, panel());
+            back->setPosition({ 271, y });
+            m_page->addChild(back);
+            char const* kind = in.button == 1 ? "Jump" : in.button == 2 ? "Left" : "Right";
+            text(fmt::format("{}t  {} {}  P{}", in.tick, kind, in.down ? "down" : "up", in.p1 ? 1 : 2),
+                200, y, .28f);
+            auto move = [this, &bot, i](int by) {
+                return [this, &bot, i, by] {
+                    if (i >= (int)bot.inputs.size()) return;
+                    int old = bot.inputs[i].tick;
+                    bot.inputs[i].tick = std::max(0, old + by * m_editStep);
+                    forgetFixesFrom(std::min(old, bot.inputs[i].tick));
+                    sortInputs();
+                };
+            };
+            add("-", false, 325, y, 26, move(-1));
+            add("+", false, 357, y, 26, move(1));
+            add("X", false, 402, y, 26, [&bot, i] {
+                if (i >= (int)bot.inputs.size()) return;
+                forgetFixesFrom(bot.inputs[i].tick);
+                bot.inputs.erase(bot.inputs.begin() + i);
+            });
+        }
+        pager(m_editPage, pages, 36);
+    }
+
+    // one list of every tool, split into pages; settings follow their switch
+    void utilsTab() {
+        auto& bot = Bot::get();
+        auto& f = bot.finder;
+        auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
+        auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
+        std::vector<geode::Function<void(float)>> rows;
+
+        rows.push_back([this, &bot, &f](float y) {
+            toggle("Pathfinder", f.active, 2, y, [&bot] { bot.finder.active ? bot.stop() : bot.startFinder(); });
+        });
+        if (f.active) {
+            rows.push_back([this, &f](float y) {
+                stepper("Backstep", f.backstep, 24, 960, 24, y, fmt::format("{}t", f.backstep));
+            });
+            rows.push_back([this, &f](float y) {
+                stepper("Precision", f.interval, 1, 24, 2, y, fmt::format("{}t", f.interval));
+            });
+        }
+        else {
+            rows.push_back([this, &bot](float y) {
+                toggle("Noclip", bot.noclip, 2, y, [&bot] { bot.noclip = !bot.noclip; });
+            });
+            rows.push_back([this, &bot](float y) {
+                toggle("Autoclicker", bot.autoclicker, 2, y, [&bot] {
+                    bot.autoclicker = !bot.autoclicker;
+                    if (bot.autoclicker) bot.assisted = true;
+                    else bot.send(false, 1, true);
+                });
+            });
+            if (bot.autoclicker) {
+                rows.push_back([this, &bot](float y) {
+                    toggle("Swift Clicks", bot.swiftAuto, 2, y, [&bot] {
+                        bot.swiftAuto = !bot.swiftAuto;
+                        bot.send(false, 1, true);
+                    });
+                });
+                if (!bot.swiftAuto) rows.push_back([this, &bot](float y) {
+                    stepper("Click hold", bot.clickHold, 1, 480, 10, y, fmt::format("{}t", bot.clickHold));
+                });
+                rows.push_back([this, &bot](float y) {
+                    stepper("Click gap", bot.clickRelease, 1, 480, 10, y, fmt::format("{}t", bot.clickRelease));
+                });
+            }
+            rows.push_back([this, &bot](float y) {
+                toggle("Straight Fly", bot.straightFly, 2, y, [&bot] {
+                    bot.straightFly = !bot.straightFly;
+                    bot.send(false, 1, true);
+                    if (bot.straightFly) bot.assisted = true;
+                });
+            });
+            if (bot.straightFly) rows.push_back([this, &bot](float y) {
+                stepper("Fly tolerance", bot.flySense, 1, 50, 5, y, fmt::format("{:.1f}", bot.flySense / 10.0));
+            });
+            rows.push_back([this, &bot, mark](float y) {
+                toggle("Auto Swift", bot.autoSwift, 2, y, [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
+            });
+            rows.push_back([this, &bot, mark](float y) {
+                number("Extra Clicks", fmt::format("{}", bot.extraClicks), y,
+                    [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); },
+                    [&bot, mark] { bot.extraClicks = std::min(50, bot.extraClicks + 1); mark(); });
+            });
+            rows.push_back([this, &bot, mark](float y) {
+                toggle("Flip on Death", bot.flipOnDeath, 2, y, [&bot, mark] { bot.flipOnDeath = !bot.flipOnDeath; mark(); });
+            });
+            if (bot.flipOnDeath) {
+                rows.push_back([this, &bot](float y) {
+                    toggle("Swift", bot.flipSwift, 0, y, [&bot] { bot.flipSwift = !bot.flipSwift; });
+                    toggle("Both Players", bot.flipBoth, 1, y, [&bot] { bot.flipBoth = !bot.flipBoth; });
+                });
+                rows.push_back([this, &bot, ticks](float y) {
+                    stepper("Before death", bot.flipBefore, 0, 960, 12, y, ticks(bot.flipBefore));
+                });
+                if (!bot.flipSwift) rows.push_back([this, &bot, ticks](float y) {
+                    stepper("Hold for", bot.flipLength, 0, 960, 12, y,
+                        bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
+                });
+            }
+        }
+
+        constexpr int PER_PAGE = 7;
+        int pages = std::max(1, ((int)rows.size() + PER_PAGE - 1) / PER_PAGE);
+        m_utilPage = std::clamp(m_utilPage, 0, pages - 1);
+        for (int i = 0; i < PER_PAGE && m_utilPage * PER_PAGE + i < (int)rows.size(); i++) {
+            rows[m_utilPage * PER_PAGE + i](232.f - i * 29.f);
+        }
+        pager(m_utilPage, pages, 30);
+    }
+
     void rebuild() {
         auto& bot = Bot::get();
         if (m_page) m_page->removeFromParent();
@@ -272,8 +510,8 @@ class BotMenu : public geode::Popup {
             bar(438, 140, 2, 264, accent());
         }
 
-        char const* tabs[] = { "Bot", "Macros", "Utils", "Clicks", "Style", "Buttons", "Visual" };
-        for (int i = 0; i < 7; i++) {
+        char const* tabs[] = { "Bot", "Macros", "Utils", "Style", "Buttons", "Visual" };
+        for (int i = 0; i < 6; i++) {
             auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; }));
             tab->setPosition({ 58.f, 231.f - i * 28.f });
             m_menu->addChild(tab);
@@ -303,92 +541,16 @@ class BotMenu : public geode::Popup {
                     [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
                     [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
             }
-            float bottom = row();
-            auto input = TextInput::create(200.f, "Macro name");
-            input->setCommonFilter(CommonFilter::Name);
-            input->setString(bot.name);
-            input->setCallback([&bot](std::string const& s) { bot.name = s.empty() ? "my macro" : s; });
-            input->setScale(.75f);
-            input->setPosition({ 232, bottom });
-            m_page->addChild(input);
-            add("Save", false, 385, bottom, 70, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
         }
         else if (m_tab == 1) {
-            auto files = Bot::list();
-            int pages = std::max<int>(1, (files.size() + 3) / 4);
-            m_listPage = std::clamp(m_listPage, 0, pages - 1);
-            if (files.empty()) text("No saved macros yet", 271, 160);
-            for (int i = 0; i < 4 && m_listPage * 4 + i < (int)files.size(); i++) {
-                auto file = files[m_listPage * 4 + i];
-                add(file.c_str(), file == bot.name, 271, 222.f - i * 34.f, 280, [&bot, file] {
-                    notify(bot.load(file) ? "Loaded " + file : "Load failed");
-                });
-            }
-            add("<", false, 200, 70, 40, [this] { m_listPage--; });
-            text(fmt::format("{}/{}", m_listPage + 1, pages), 271, 70);
-            add(">", false, 342, 70, 40, [this] { m_listPage++; });
+            if (m_view == 1) macroActions();
+            else if (m_view == 2) macroEditor();
+            else macroList();
         }
         else if (m_tab == 2) {
-            float y = 232;
-            auto row = [&y] { float current = y; y -= 29; return current; };
-            auto& f = bot.finder;
-            toggle("Pathfinder", f.active, 2, row(), [&bot] {
-                bot.finder.active ? bot.stop() : bot.startFinder();
-            });
-            // the search turns the other tools off, so show only its settings
-            if (f.active) {
-                stepper("Backstep", f.backstep, 24, 960, 24, row(), fmt::format("{}t", f.backstep));
-                stepper("Precision", f.interval, 1, 24, 2, row(), fmt::format("{}t", f.interval));
-            }
-            else {
-            toggle("Noclip", bot.noclip, 2, row(), [&bot] { bot.noclip = !bot.noclip; });
-            toggle("Autoclicker", bot.autoclicker, 2, row(), [&bot] {
-                bot.autoclicker = !bot.autoclicker;
-                if (bot.autoclicker) bot.assisted = true;
-                else bot.send(false, 1, true);
-            });
-            if (bot.autoclicker) {
-                toggle("Swift Clicks", bot.swiftAuto, 2, row(), [&bot] {
-                    bot.swiftAuto = !bot.swiftAuto;
-                    bot.send(false, 1, true);
-                });
-                if (!bot.swiftAuto) {
-                    stepper("Click hold", bot.clickHold, 1, 480, 10, row(), fmt::format("{}t", bot.clickHold));
-                }
-                stepper("Click gap", bot.clickRelease, 1, 480, 10, row(), fmt::format("{}t", bot.clickRelease));
-            }
-            toggle("Straight Fly", bot.straightFly, 2, row(), [&bot] {
-                bot.straightFly = !bot.straightFly;
-                bot.send(false, 1, true);
-                if (bot.straightFly) bot.assisted = true;
-            });
-            if (bot.straightFly) {
-                stepper("Fly tolerance", bot.flySense, 1, 50, 5, row(), fmt::format("{:.1f}", bot.flySense / 10.0));
-            }
-            }
+            utilsTab();
         }
         else if (m_tab == 3) {
-            auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
-            auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
-            float y = 232;
-            auto row = [&y] { float current = y; y -= 29; return current; };
-            toggle("Auto Swift", bot.autoSwift, 2, row(), [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
-            number("Extra Clicks", fmt::format("{}", bot.extraClicks), row(),
-                [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); },
-                [&bot, mark] { bot.extraClicks = std::min(50, bot.extraClicks + 1); mark(); });
-            toggle("Flip on Death", bot.flipOnDeath, 2, row(), [&bot, mark] { bot.flipOnDeath = !bot.flipOnDeath; mark(); });
-            if (bot.flipOnDeath) {
-                float both = row();
-                toggle("Swift", bot.flipSwift, 0, both, [&bot] { bot.flipSwift = !bot.flipSwift; });
-                toggle("Both Players", bot.flipBoth, 1, both, [&bot] { bot.flipBoth = !bot.flipBoth; });
-                stepper("Before death", bot.flipBefore, 0, 960, 12, row(), ticks(bot.flipBefore));
-                if (!bot.flipSwift) {
-                    stepper("Hold for", bot.flipLength, 0, 960, 12, row(),
-                        bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
-                }
-            }
-        }
-        else if (m_tab == 4) {
             add(fmt::format("Color: {}", ACCENT_NAMES[std::clamp(bot.accent, 0, 5)]).c_str(), true,
                 271, 228, 200, [&bot] { bot.accent = (bot.accent + 1) % 6; });
             float y = 192;
@@ -401,7 +563,7 @@ class BotMenu : public geode::Popup {
             }
             toggle("Futuristic Theme", bot.futuristic, 2, 56, [&bot] { bot.futuristic = !bot.futuristic; });
         }
-        else if (m_tab == 5) {
+        else if (m_tab == 4) {
             toggle("All Buttons", bot.showOverlay, 0, 222, [&bot] { bot.showOverlay = !bot.showOverlay; });
             toggle("Status Text", bot.showStatus, 1, 222, [&bot] { bot.showStatus = !bot.showStatus; });
             if (bot.showOverlay) {
@@ -415,7 +577,7 @@ class BotMenu : public geode::Popup {
                 }
             }
         }
-        else if (m_tab == 6) {
+        else if (m_tab == 5) {
             auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
             float y = 232;
             auto row = [&y] { float current = y; y -= 29; return current; };

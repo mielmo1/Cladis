@@ -126,7 +126,9 @@ void Bot::endFinder(std::string const& why) {
     finder.nodes.clear();
     finder.path.clear();
     mode = Mode::Idle;
-    notify(save() ? why + " (saved as " + name + ")" : why);
+    // only a finished run is worth keeping in the saved macros
+    bool found = why == "Path found" && save();
+    notify(found ? why + " (saved as " + name + ")" : why);
 }
 
 namespace {
