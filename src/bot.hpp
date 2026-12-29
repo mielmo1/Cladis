@@ -24,13 +24,23 @@ struct State {
     geode::Ref<CheckpointObject> checkpoint;
 };
 
-// Every attempt replays from the start with a list of timed presses, so it is
-// exactly repeatable. On death, try a new press some way before the death point.
+// Every attempt follows a list of timed presses. With fast restart it resumes from
+// a saved point, and a finished path is then checked from the start. On death, try
+// a new press some way before the death point.
 struct Finder {
     struct Press { int start, hold; };
     struct Node { int death; int next; };   // where we died, which option is next
+    struct Point { int step; State state; };
+
+    bool fast = true;           // resume from saved points (saved setting)
+    int budget = 100;           // ms of searching between drawn frames
+    bool useFast = true;        // cleared for a run if a resumed path fails the check
+    bool resumed = false, verifying = false;
+    int changed = 0;            // earliest step where the presses differ from last attempt
+    std::vector<Point> points;
 
     bool active = false;
+    bool starting = false;       // setting up a search, before it is active
     int backstep = 120;         // how far before a death to try (240 = 1 second)
     int interval = 4;           // gap between the timings it tries
 
@@ -114,6 +124,7 @@ struct Bot {
     void remember();            // add the current moment to the backstep history
     void backstep();
     bool save();
+    bool saveNew();             // like save, but picks a free name instead of overwriting
     bool load(std::string const& file);
     bool merge(std::string const& second); // loaded macro is P1, `second` becomes P2
     static std::vector<std::string> list();

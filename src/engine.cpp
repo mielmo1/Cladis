@@ -3,10 +3,13 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/GameStatsManager.hpp>
+#include <Geode/binding/GJGameLevel.hpp>
 #include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -129,6 +132,7 @@ void Bot::startFinder() {
     if (!pl) return;
     if (pl->m_isPlatformer) return notify("Pathfinder only works on classic levels");
     stop();
+    finder.starting = true; // the restarts below are not real attempts
     // other tools would add inputs the search does not know about
     noclip = autoclicker = stepper = flipOnDeath = autoSwift = straightFly = maintainGravity = speedhack = false;
     autoBlue = autoBlack = autoPinkDash = easyUfo = autoBluePad = false;
@@ -142,9 +146,14 @@ void Bot::startFinder() {
     f.path.clear();
     f.step = f.attempts = 0;
     f.reach = f.backstep;
+    f.points.clear();
+    f.changed = 0;
+    f.useFast = true;
+    f.resumed = f.verifying = false;
     f.bestPercent = 0;
     f.trying = "first run with no clicks";
     f.active = true;
+    f.starting = false;
 }
 
 void Bot::endFinder(std::string const& why) {
@@ -152,18 +161,31 @@ void Bot::endFinder(std::string const& why) {
     finder.active = false;
     finder.nodes.clear();
     finder.path.clear();
+    finder.points.clear();
     mode = Mode::Idle;
     // only a finished run is worth keeping in the saved macros
-    bool found = why == "Path found" && save();
+    bool found = why == "Path found" && saveNew();
     notify(found ? why + " (saved as " + name + ")" : why);
 }
 
 namespace {
     void finderRestart(PlayLayer* pl) {
-        auto& f = Bot::get().finder;
-        pl->resetLevel();
+        auto& bot = Bot::get();
+        auto& f = bot.finder;
+        if (!f.fast || !f.useFast) f.points.clear();
+        // only points saved before the first changed press are still valid
+        while (!f.points.empty() && f.points.back().step > f.changed) f.points.pop_back();
+        f.changed = INT_MAX;
+        f.resumed = !f.points.empty();
+        if (f.resumed) {
+            bot.restore(f.points.back().state);
+            f.step = f.points.back().step;
+        }
+        else {
+            pl->resetLevel();
+            f.step = 0;
+        }
         pl->m_extraDelta = 0; // identical timing on every attempt
-        f.step = 0;
         f.attempts++;
     }
 
@@ -173,11 +195,26 @@ namespace {
         auto& bot = Bot::get();
         auto& f = bot.finder;
 
-        if (f.nodes.empty()) f.nodes.push_back({ death, 0 });
+        auto dropPress = [&f] {
+            f.changed = std::min(f.changed, f.path.back().start);
+            f.path.pop_back();
+        };
+
+        if (f.verifying) {
+            // resuming was not exact on this level: keep the presses before this
+            // death and search on with full replays
+            f.verifying = f.useFast = false;
+            size_t keep = 0;
+            while (keep < f.path.size() && f.path[keep].start < death) keep++;
+            f.path.resize(keep);
+            f.nodes.resize(keep);
+            f.nodes.push_back({ death, 0 });
+        }
+        else if (f.nodes.empty()) f.nodes.push_back({ death, 0 });
         else if (f.path.size() == f.nodes.size()) {
             // was the newest press an improvement?
             if (death > f.nodes.back().death + 6) f.nodes.push_back({ death, 0 });
-            else f.path.pop_back();
+            else dropPress();
         }
 
         while (true) {
@@ -190,13 +227,14 @@ namespace {
                 node.next++;
                 Finder::Press press { node.death - back, HOLDS[option % 6] };
                 f.path.push_back(press);
+                f.changed = std::min(f.changed, press.start);
                 f.trying = fmt::format("click {} ticks before the death, hold {}", back, press.hold);
                 return finderRestart(pl);
             }
             // nothing worked here: undo the previous press and try its next option
             if (f.nodes.size() > 1) {
                 f.nodes.pop_back();
-                f.path.pop_back();
+                dropPress();
             }
             else if (f.reach < 1920) {
                 f.reach *= 2; // look further back and go again
@@ -436,7 +474,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             // run as many steps as fit in part of a frame, so the screen stays responsive
             auto began = std::chrono::steady_clock::now();
             while (bot.finder.active) {
-                if (std::chrono::steady_clock::now() - began > std::chrono::milliseconds(30)) break;
+                if (std::chrono::steady_clock::now() - began > std::chrono::milliseconds(bot.finder.budget)) break;
                 if (m_player1->m_isDead) {
                     finderDied(pl, bot.finder.step);
                     continue;
@@ -445,7 +483,23 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                 GJBaseGameLayer::update(step);
                 float percent = pl->getCurrentPercent();
                 bot.finder.bestPercent = std::max(bot.finder.bestPercent, percent);
-                if (percent >= 100.f) bot.endFinder("Path found");
+                auto& f = bot.finder;
+                if (!f.active) break;
+                if (percent >= 100.f) {
+                    if (!f.resumed) bot.endFinder("Path found");
+                    else {
+                        f.verifying = true;
+                        f.trying = "checking the path from the start";
+                        f.points.clear();
+                        finderRestart(pl);
+                    }
+                }
+                // save a point about once a second, only while nothing is held
+                else if (f.fast && f.useFast && !f.verifying && !g_sent[0] && !m_player1->m_isDead
+                        && f.step - (f.points.empty() ? 0 : f.points.back().step) >= 240) {
+                    f.points.push_back({ f.step, bot.capture() });
+                    if (f.points.size() > 40) f.points.erase(f.points.begin());
+                }
             }
         }
         else if (bot.stepper) {
@@ -482,7 +536,29 @@ class $modify(BotPlayLayer, PlayLayer) {
 
     void resetLevel() {
         auto& bot = Bot::get();
+        // pathfinder restarts must not count towards your attempts
+        bool uncounted = bot.finder.active || bot.finder.starting;
+        // not every SDK version exposes the layer's own counter
+        auto readCount = [](auto* layer) -> int {
+            if constexpr (requires { layer->m_attempts; }) return layer->m_attempts;
+            else return 0;
+        };
+        auto writeCount = [](auto* layer, int value) {
+            if constexpr (requires { layer->m_attempts = value; }) layer->m_attempts = value;
+        };
+        int levelAttempts = 0, layerAttempts = 0;
+        std::string attemptText;
+        if (uncounted) {
+            if (m_level) levelAttempts = m_level->m_attempts.value();
+            layerAttempts = readCount(this);
+            if (m_attemptLabel) attemptText = m_attemptLabel->getString();
+        }
         PlayLayer::resetLevel();
+        if (uncounted) {
+            if (m_level) m_level->m_attempts = levelAttempts;
+            writeCount(this, layerAttempts);
+            if (m_attemptLabel) m_attemptLabel->setString(attemptText.c_str());
+        }
         int tick = currentTick(this);
         if (bot.mode == Mode::Record) {
             // throw away everything after the respawn point
@@ -567,7 +643,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (bot.mode == Mode::Record) {
             bot.mode = Mode::Idle;
             bot.finder.active = false;
-            notify(bot.save() ? "Macro saved" : "Could not save macro");
+            notify(bot.saveNew() ? "Saved as " + bot.name : std::string("Could not save macro"));
         }
     }
 
@@ -578,13 +654,22 @@ class $modify(BotPlayLayer, PlayLayer) {
         if (bot.mode == Mode::Record && !bot.inputs.empty()) {
             auto original = bot.name;
             bot.name = original + " unfinished";
-            notify(bot.save() ? "Saved as " + bot.name : "Could not save macro");
+            notify(bot.saveNew() ? "Saved as " + bot.name : std::string("Could not save macro"));
             bot.name = original;
         }
         bot.mode = Mode::Idle; // never carry a macro into another level
         bot.stepper = false;
         g_checkpoints.clear();
         PlayLayer::onQuit();
+    }
+};
+
+// the profile's total attempts are kept in stat "2"
+class $modify(BotStats, GameStatsManager) {
+    void incrementStat(char const* key, int amount) {
+        auto const& f = Bot::get().finder;
+        if ((f.active || f.starting) && std::string_view(key) == "2") return;
+        GameStatsManager::incrementStat(key, amount);
     }
 };
 

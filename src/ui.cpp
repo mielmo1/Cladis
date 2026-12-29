@@ -39,6 +39,31 @@ bool Bot::save() {
     return file::writeString(dir / (name + ".json"), json.dump(matjson::NO_INDENTATION)).isOk();
 }
 
+bool Bot::saveNew() {
+    if (inputs.empty()) return false;
+    auto lower = [](std::string s) {
+        for (auto& c : s) c = std::tolower(static_cast<unsigned char>(c));
+        return s;
+    };
+    auto files = list();
+    auto taken = [&](std::string const& wanted) {
+        return std::any_of(files.begin(), files.end(),
+            [&](std::string const& file) { return lower(file) == lower(wanted); });
+    };
+    if (taken(name)) {
+        auto base = name;
+        auto mark = base.rfind(" v");
+        if (mark != std::string::npos && mark + 2 < base.size() && std::all_of(base.begin() + mark + 2, base.end(),
+                [](unsigned char c) { return std::isdigit(c); })) {
+            base.erase(mark);
+        }
+        int number = 2;
+        while (taken(base + " v" + std::to_string(number))) number++;
+        name = base + " v" + std::to_string(number);
+    }
+    return save();
+}
+
 bool Bot::load(std::string const& macro) {
     auto res = file::readJson(Mod::get()->getSaveDir() / "macros" / (macro + ".json"));
     if (!res) return false;
@@ -98,7 +123,7 @@ bool Bot::merge(std::string const& second) {
     inputs = std::move(merged);
     fixes = std::move(baseFixes);
     name = baseName + " merged";
-    return save();
+    return saveNew();
 }
 
 std::vector<std::string> Bot::list() {
@@ -153,6 +178,7 @@ namespace {
         sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
         sync("accent", b.accent, save); sync("buttons", b.buttons, save);
         sync("finder-backstep", f.backstep, save); sync("finder-precision", f.interval, save);
+        sync("finder-fast", f.fast, save); sync("finder-budget", f.budget, save);
     }
 
     CCLayerColor* box(float w, float h, ccColor4B color) {
@@ -216,6 +242,7 @@ class BotMenu : public geode::Popup {
     bool m_confirmDelete = false;
     std::string m_selected, m_rename;
     std::string m_typed, m_query;   // tool search box
+    std::string m_macroTyped, m_macroQuery; // macro search box
 
     bool init() {
         if (!Popup::init(440.f, 280.f, "square02b_001.png")) return false;
@@ -333,13 +360,29 @@ class BotMenu : public geode::Popup {
         nameBox(bot.name, 228, [&bot](std::string const& s) { bot.name = s.empty() ? "my macro" : s; });
         add("Save", false, 385, 228, 70, [&bot] { notify(bot.save() ? "Saved" : "Nothing to save"); });
 
+        auto search = TextInput::create(230.f, "Search macros");
+        search->setCommonFilter(CommonFilter::Name);
+        search->setString(m_macroTyped);
+        search->setCallback([this](std::string const& s) { m_macroTyped = s; });
+        search->setScale(.8f);
+        search->setPosition({ 215, 197 });
+        m_page->addChild(search);
+        add("Find", false, 385, 197, 70, [this] { m_macroQuery = m_macroTyped; m_listPage = 0; });
+
+        auto lower = [](std::string s) {
+            for (auto& c : s) c = std::tolower(static_cast<unsigned char>(c));
+            return s;
+        };
         auto files = Bot::list();
-        int pages = std::max<int>(1, (files.size() + 4) / 5);
-        if (files.empty()) text("No saved macros yet", 271, 150);
+        std::erase_if(files, [&](std::string const& file) {
+            return lower(file).find(lower(m_macroQuery)) == std::string::npos;
+        });
+        int pages = std::max<int>(1, (files.size() + 3) / 4);
+        if (files.empty()) text(m_macroQuery.empty() ? "No saved macros yet" : "No macro matches that", 271, 120, .3f);
         m_listPage = std::clamp(m_listPage, 0, pages - 1);
-        for (int i = 0; i < 5 && m_listPage * 5 + i < (int)files.size(); i++) {
-            auto file = files[m_listPage * 5 + i];
-            add(file.c_str(), file == bot.name, 271, 192.f - i * 31.f, 290, [this, file] {
+        for (int i = 0; i < 4 && m_listPage * 4 + i < (int)files.size(); i++) {
+            auto file = files[m_listPage * 4 + i];
+            add(file.c_str(), file == bot.name, 271, 163.f - i * 31.f, 290, [this, file] {
                 m_selected = m_rename = file;
                 m_confirmDelete = false;
                 m_view = 1;
@@ -350,7 +393,16 @@ class BotMenu : public geode::Popup {
 
     void macroActions() {
         auto& bot = Bot::get();
-        text(m_selected, 271, 230, .45f);
+        text(m_selected, 271, 234, .45f);
+        if (auto res = file::readJson(Mod::get()->getSaveDir() / "macros" / (m_selected + ".json"))) {
+            auto json = res.unwrap();
+            int presses = 0, last = 0;
+            for (auto& r : json["inputs"]) {
+                if (r[3].asBool().unwrapOr(false)) presses++;
+                last = std::max(last, (int)r[0].asInt().unwrapOr(0));
+            }
+            text(fmt::format("{} presses, {:.1f}s", presses, last / 240.0), 271, 217, .24f);
+        }
         auto load = [this, &bot] {
             bool ok = bot.load(m_selected);
             if (!ok) notify("Could not load " + m_selected);
@@ -364,7 +416,7 @@ class BotMenu : public geode::Popup {
         add("Duplicate", false, 346, 162, 140, [this, &bot, load]() mutable {
             if (!load()) return;
             bot.name = m_selected + " copy";
-            notify(bot.save() ? "Copied" : "Copy failed");
+            notify(bot.saveNew() ? "Copied as " + bot.name : std::string("Copy failed"));
             m_view = 0;
         });
         nameBox(m_rename, 124, [this](std::string const& s) { m_rename = s; });
@@ -488,6 +540,12 @@ class BotMenu : public geode::Popup {
 
         push("Pathfinder", [this, &bot, &f](float y) {
             toggle("Pathfinder", f.active, 2, y, [&bot] { bot.finder.active ? bot.stop() : bot.startFinder(); });
+        });
+        push("Pathfinder", [this, &f](float y) {
+            toggle("Fast Restart", f.fast, 2, y, [&f] { f.fast = !f.fast; });
+        });
+        push("Pathfinder", [this, &f](float y) {
+            stepper("Search time", f.budget, 30, 250, 50, y, fmt::format("{}ms", f.budget));
         });
         if (f.active) {
             push("Pathfinder", [this, &f](float y) {
@@ -618,7 +676,7 @@ class BotMenu : public geode::Popup {
             bar(438, 140, 2, 264, accent());
         }
 
-        char const* tabs[] = { "Bot", "Macros", "Utils", "Style", "Buttons", "Visual" };
+        char const* tabs[] = { "Main", "Macros", "Tools", "Style", "Buttons", "Visuals" };
         for (int i = 0; i < 6; i++) {
             auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; }));
             tab->setPosition({ 58.f, 231.f - i * 28.f });
@@ -660,7 +718,10 @@ class BotMenu : public geode::Popup {
         }
         else if (m_tab == 3) {
             add(fmt::format("Color: {}", ACCENT_NAMES[std::clamp(bot.accent, 0, 5)]).c_str(), true,
-                271, 228, 200, [&bot] { bot.accent = (bot.accent + 1) % 6; });
+                196, 228, 140, [&bot] { bot.accent = (bot.accent + 1) % 6; });
+            add("Reset Layout", false, 346, 228, 140, [&bot] {
+                bot.buttonSize = 100; bot.buttonAlpha = 50; bot.buttonEdge = 26; bot.buttonHeight = 0;
+            });
             float y = 192;
             auto row = [&y] { float current = y; y -= 32; return current; };
             if (bot.showOverlay) {
@@ -897,15 +958,20 @@ class BotOverlay : public CCNode {
         if (searching) {
             auto const& f = bot.finder;
             m_searchText->setString(fmt::format(
-                "PATHFINDING\n\nStage {}   Best {:.1f}%\nAttempt {}\n{}",
+                "PATHFINDING\n\nStage {}   Best {:.1f}%\nTry {}\n{}",
                 f.nodes.size() + 1, f.bestPercent, f.attempts, f.trying).c_str());
             m_searchText->limitLabelWidth(CCDirector::get()->getWinSize().width - 40, .45f, .1f);
         }
 #ifdef GEODE_IS_DESKTOP
         if (bot.showOverlay && !pl->m_isPaused) PlatformToolbox::showCursor();
 #endif
-        auto status = fmt::format("tick {}  inputs {}", pl->m_gameState.m_currentProgress, bot.inputs.size());
+        int now = static_cast<int>(pl->m_gameState.m_currentProgress);
+        auto status = fmt::format("{}{}  |  {}  |  {:.2f}s  tick {}  |  {} inputs",
+            bot.mode == Mode::Record ? "REC" : bot.mode == Mode::Play ? "PLAY" : "IDLE",
+            bot.stepper ? " (step)" : "", bot.name, now / 240.0, now, bot.inputs.size());
         m_status->setString(status.c_str());
+        m_status->setColor(bot.mode == Mode::Record ? ccColor3B { 255, 90, 90 }
+            : bot.mode == Mode::Play ? ccColor3B { 90, 255, 140 } : ccColor3B { 255, 255, 255 });
         m_status->setVisible(bot.showStatus && !searching);
 
         auto state = fmt::format("{}{}{}{}{}{}", (int)bot.mode, bot.flipOnDeath, bot.stepper,
@@ -989,10 +1055,11 @@ class $modify(BotPauseLayer, PauseLayer) {
 };
 
 $execute {
-    auto bind = [](std::string key, void (*fn)()) {
-        listenForKeybindSettingPresses(std::move(key), [fn](Keybind const&, bool down, bool repeat, double) {
+    auto bind = [](std::string key, void (*fn)(), bool holdable = false) {
+        listenForKeybindSettingPresses(std::move(key), [fn, holdable](Keybind const&, bool down, bool repeat, double) {
             // don't fire while the window is open (you may be typing a macro name)
-            if (down && !repeat && PlayLayer::get() && !CCScene::get()->getChildByType<BotMenu>(0)) fn();
+            auto pl = PlayLayer::get();
+            if (down && (holdable || !repeat) && pl && !pl->m_isPaused && !CCScene::get()->getChildByType<BotMenu>(0)) fn();
         });
     };
     // listen to the keyboard directly, ahead of other mods' binds on the same key
@@ -1009,6 +1076,6 @@ $execute {
     bind("key-record", [] { auto& b = Bot::get(); b.mode == Mode::Record ? b.stop() : b.startRecording(); });
     bind("key-play", [] { auto& b = Bot::get(); b.mode == Mode::Play ? b.stop() : b.startPlaying(); });
     bind("key-step", [] { toggleStepper(); });
-    bind("key-next", [] { Bot::get().stepOnce = true; });
-    bind("key-back", [] { Bot::get().backstep(); });
+    bind("key-next", [] { auto& b = Bot::get(); if (b.stepper) b.stepOnce = true; }, true);
+    bind("key-back", [] { Bot::get().backstep(); }, true);
 }
