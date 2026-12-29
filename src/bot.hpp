@@ -115,6 +115,7 @@ struct Bot {
     void backstep();
     bool save();
     bool load(std::string const& file);
+    bool merge(std::string const& second); // loaded macro is P1, `second` becomes P2
     static std::vector<std::string> list();
 };
 

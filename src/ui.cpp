@@ -62,6 +62,45 @@ bool Bot::load(std::string const& macro) {
     return !inputs.empty();
 }
 
+bool Bot::merge(std::string const& second) {
+    if (inputs.empty()) return false;
+    auto baseInputs = inputs;
+    auto baseFixes = fixes;
+    auto baseName = name;
+    if (!load(second)) {
+        inputs = baseInputs;
+        fixes = baseFixes;
+        name = baseName;
+        return false;
+    }
+
+    // use the second macro's own P2 side if it has one, otherwise move its P1 over
+    bool hasP2 = std::any_of(inputs.begin(), inputs.end(), [](Input const& i) { return !i.p1; });
+    std::vector<Input> merged;
+    for (auto const& in : baseInputs) {
+        if (in.p1) merged.push_back(in);
+    }
+    for (auto in : inputs) {
+        if (in.p1 == hasP2) continue;
+        in.p1 = false;
+        merged.push_back(in);
+    }
+    std::stable_sort(merged.begin(), merged.end(),
+        [](Input const& a, Input const& b) { return a.tick < b.tick; });
+
+    // P1 positions come from the first macro, P2 positions from the second
+    for (auto& [tick, fix] : baseFixes) {
+        auto it = fixes.find(tick);
+        fix.dual = hasP2 && it != fixes.end() && it->second.dual;
+        if (fix.dual) fix.p2 = it->second.p2;
+    }
+
+    inputs = std::move(merged);
+    fixes = std::move(baseFixes);
+    name = baseName + " merged";
+    return save();
+}
+
 std::vector<std::string> Bot::list() {
     std::vector<std::string> out;
     auto files = file::readDirectory(Mod::get()->getSaveDir() / "macros");
@@ -339,7 +378,14 @@ class BotMenu : public geode::Popup {
             removeMacro(m_selected);
             m_selected = m_rename;
         });
-        add(m_confirmDelete ? "Tap again to delete" : "Delete", m_confirmDelete, 271, 84, 200, [this] {
+        add("Merge as P2", false, 196, 84, 140, [this, &bot] {
+            if (bot.inputs.empty()) return notify("Load the player 1 macro first");
+            if (bot.name == m_selected) return notify("Load a different macro for player 1 first");
+            if (!bot.merge(m_selected)) return notify("Merge failed");
+            notify("Saved as " + bot.name);
+            m_view = 0;
+        });
+        add(m_confirmDelete ? "Tap again to delete" : "Delete", m_confirmDelete, 346, 84, 140, [this] {
             if (!m_confirmDelete) { m_confirmDelete = true; return; }
             removeMacro(m_selected);
             m_confirmDelete = false;
