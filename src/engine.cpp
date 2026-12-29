@@ -22,8 +22,6 @@ namespace {
     int g_deathTick = 0;
     int g_lastTick = -1;              // last tick the bot acted on
     bool g_restoring = false;         // a backstep is loading a state
-    bool g_slicing = false;           // TPS bypass is feeding exact steps
-    double g_stepBuffer = 0;
     int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
     int g_releaseAt = -1;
     bool g_flipWho[2] = {};
@@ -388,7 +386,6 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             return GJBaseGameLayer::update(dt);
         }
         float step = bot.stepDelta();
-        g_slicing = bot.tpsBypass;
 
         if (bot.finder.active) {
             // run as many steps as fit in part of a frame, so the screen stays responsive
@@ -414,25 +411,13 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                 for (int i = 0; i < bot.stepSize; i++) GJBaseGameLayer::update(step);
             }
         }
-        else if (bot.tpsBypass) {
-            g_stepBuffer += dt;
-            int steps = static_cast<int>(g_stepBuffer * bot.tps);
-            g_stepBuffer -= static_cast<double>(steps) / bot.tps;
-            for (int i = 0; i < std::min(steps, 100); i++) GJBaseGameLayer::update(step);
-        }
         else GJBaseGameLayer::update(dt);
-        g_slicing = false;
 
         // while recording, keep a backstep point every tenth of a second
         if (bot.mode == Mode::Record && !bot.stepper && !bot.finder.active
             && (bot.history.empty() || currentTick(this) >= (int)bot.history.back().tick + 24)) {
             bot.remember();
         }
-    }
-
-    double getModifiedDelta(float dt) {
-        if (g_slicing) return dt; // skip the game's rounding to 1/240
-        return GJBaseGameLayer::getModifiedDelta(dt);
     }
 };
 
