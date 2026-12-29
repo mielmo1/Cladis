@@ -257,9 +257,11 @@ $on_mod(Loaded) {
 
 // ---------- button layout and keys ----------
 namespace {
-    constexpr int ACTIONS = 10;
+    constexpr int ACTIONS = 18;
     constexpr char const* ACTIONS_NAMES[ACTIONS] = {
-        "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP", "NEXT", "BACK", "HOLD" };
+        "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP", "NEXT", "BACK", "HOLD",
+        "NOCLIP", "AUTOCLICK", "SPEEDHACK", "STRAIGHT FLY", "KEEP GRAVITY",
+        "AUTO SWIFT", "HITBOXES", "HITBOX TRAIL" };
     int g_waiting = -1;         // button waiting for a key after a right click
 
     std::string savedName(char const* what, int i) { return fmt::format("{}-{}", what, i); }
@@ -733,7 +735,7 @@ class BotMenu : public geode::Popup {
             toggle("Fast Restart", f.fast, 2, y, [&f] { f.fast = !f.fast; });
         });
         push("Pathfinder", [this, &f](float y) {
-            stepper("Search time", f.budget, 30, 250, 50, y, fmt::format("{}ms", f.budget));
+            stepper("Search time", f.budget, 30, 1000, 100, y, fmt::format("{}ms", f.budget));
         });
         if (f.active) {
             push("Pathfinder", [this, &f](float y) {
@@ -994,7 +996,7 @@ class BotMenu : public geode::Popup {
                 auto key = boundKey(i);
                 auto title = std::string(ACTIONS_NAMES[i]) + ": "
                     + (g_waiting == i ? "press a key" : key.empty() ? "none" : key);
-                add(title.c_str(), g_waiting == i, i % 2 ? 350.f : 192.f, 206.f - (i / 2) * 32.f, 150,
+                add(title.c_str(), g_waiting == i, i % 2 ? 350.f : 192.f, 216.f - (i / 2) * 23.f, 150,
                     [i] { g_waiting = i; });
             }
             text("Esc or Backspace clears a key", 271, 34, .24f);
@@ -1308,6 +1310,14 @@ namespace {
             case 7: if (b.stepper) b.stepOnce = true; break;
             case 8: if (b.stepper) b.backstep(); break;
             case 9: if (b.stepper) { if (auto overlay = currentOverlay()) overlay->toggleHold(); } break;
+            case 10: b.noclip = !b.noclip; if (b.noclip) b.assisted = true; break;
+            case 11: b.autoclicker = !b.autoclicker; if (b.autoclicker) b.assisted = true; break;
+            case 12: b.speedhack = !b.speedhack; if (b.speedhack) b.assisted = true; break;
+            case 13: b.straightFly = !b.straightFly; if (b.straightFly) b.assisted = true; break;
+            case 14: b.maintainGravity = !b.maintainGravity; if (b.maintainGravity) b.assisted = true; break;
+            case 15: b.autoSwift = !b.autoSwift; if (b.autoSwift) b.assisted = true; break;
+            case 16: b.showHitboxes = !b.showHitboxes; if (b.showHitboxes && !b.hitboxOnDeath) b.assisted = true; break;
+            case 17: b.showTrail = !b.showTrail; if (b.showTrail) b.assisted = true; break;
         }
     }
 }
