@@ -9,6 +9,7 @@
 #include <Geode/utils/Keyboard.hpp>
 #include <Geode/loader/Priority.hpp>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <deque>
 
@@ -170,10 +171,12 @@ class BotMenu : public geode::Popup {
     int m_tab = 0;
     int m_listPage = 0;
     int m_utilPage = 0;
+    bool m_orbs = false;        // Utils sub-category
     int m_view = 0;             // macros tab: 0 list, 1 one macro, 2 editor
     int m_editPage = 0, m_editStep = 1;
     bool m_confirmDelete = false;
     std::string m_selected, m_rename;
+    std::string m_typed, m_query;   // tool search box
 
     bool init() {
         if (!Popup::init(440.f, 280.f, "square02b_001.png")) return false;
@@ -402,22 +405,57 @@ class BotMenu : public geode::Popup {
         auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
         std::vector<geode::Function<void(float)>> rows;
 
-        rows.push_back([this, &bot, &f](float y) {
+        // search box; the button applies it so typing is not interrupted
+        auto input = TextInput::create(230.f, "Search tools");
+        input->setString(m_typed);
+        input->setCallback([this](std::string const& s) { m_typed = s; });
+        input->setScale(.8f);
+        input->setPosition({ 207, 230 });
+        m_page->addChild(input);
+        add("Search", false, 351, 230, 60, [this] { m_query = m_typed; m_utilPage = 0; });
+        add("X", false, 405, 230, 28, [this] { m_typed.clear(); m_query.clear(); m_utilPage = 0; });
+
+        add("Tools", !m_orbs, 196, 201, 140, [this] { m_orbs = false; m_utilPage = 0; });
+        add("Orbs", m_orbs, 346, 201, 140, [this] { m_orbs = true; m_utilPage = 0; });
+
+        auto lower = [](std::string text) {
+            for (auto& c : text) c = std::tolower(static_cast<unsigned char>(c));
+            return text;
+        };
+        auto query = lower(m_query);
+        bool orbRows = false;       // which sub-category is being added
+        auto push = [&](char const* module, geode::Function<void(float)> row) {
+            // a search looks through both sub-categories
+            if (query.empty() && m_orbs != orbRows) return;
+            if (lower(module).find(query) != std::string::npos) rows.push_back(std::move(row));
+        };
+        // switches from other tabs only show up when searched for
+        auto other = [&](char const* module, bool& value) {
+            if (query.empty()) return;
+            push(module, [this, &bot, &value, module](float y) {
+                toggle(module, value, 2, y, [&bot, &value] {
+                    value = !value;
+                    if (bot.toolsActive()) bot.assisted = true;
+                });
+            });
+        };
+
+        push("Pathfinder", [this, &bot, &f](float y) {
             toggle("Pathfinder", f.active, 2, y, [&bot] { bot.finder.active ? bot.stop() : bot.startFinder(); });
         });
         if (f.active) {
-            rows.push_back([this, &f](float y) {
+            push("Pathfinder", [this, &f](float y) {
                 stepper("Backstep", f.backstep, 24, 960, 24, y, fmt::format("{}t", f.backstep));
             });
-            rows.push_back([this, &f](float y) {
+            push("Pathfinder", [this, &f](float y) {
                 stepper("Precision", f.interval, 1, 24, 2, y, fmt::format("{}t", f.interval));
             });
         }
         else {
-            rows.push_back([this, &bot](float y) {
+            push("Noclip", [this, &bot](float y) {
                 toggle("Noclip", bot.noclip, 2, y, [&bot] { bot.noclip = !bot.noclip; });
             });
-            rows.push_back([this, &bot](float y) {
+            push("Autoclicker", [this, &bot](float y) {
                 toggle("Autoclicker", bot.autoclicker, 2, y, [&bot] {
                     bot.autoclicker = !bot.autoclicker;
                     if (bot.autoclicker) bot.assisted = true;
@@ -425,62 +463,86 @@ class BotMenu : public geode::Popup {
                 });
             });
             if (bot.autoclicker) {
-                rows.push_back([this, &bot](float y) {
+                push("Autoclicker", [this, &bot](float y) {
                     toggle("Swift Clicks", bot.swiftAuto, 2, y, [&bot] {
                         bot.swiftAuto = !bot.swiftAuto;
                         bot.send(false, 1, true);
                     });
                 });
-                if (!bot.swiftAuto) rows.push_back([this, &bot](float y) {
+                if (!bot.swiftAuto) push("Autoclicker", [this, &bot](float y) {
                     stepper("Click hold", bot.clickHold, 1, 480, 10, y, fmt::format("{}t", bot.clickHold));
                 });
-                rows.push_back([this, &bot](float y) {
+                push("Autoclicker", [this, &bot](float y) {
                     stepper("Click gap", bot.clickRelease, 1, 480, 10, y, fmt::format("{}t", bot.clickRelease));
                 });
             }
-            rows.push_back([this, &bot](float y) {
+            push("Straight Fly", [this, &bot](float y) {
                 toggle("Straight Fly", bot.straightFly, 2, y, [&bot] {
                     bot.straightFly = !bot.straightFly;
                     bot.send(false, 1, true);
                     if (bot.straightFly) bot.assisted = true;
                 });
             });
-            if (bot.straightFly) rows.push_back([this, &bot](float y) {
+            if (bot.straightFly) push("Straight Fly", [this, &bot](float y) {
                 stepper("Fly tolerance", bot.flySense, 1, 50, 5, y, fmt::format("{:.1f}", bot.flySense / 10.0));
             });
-            rows.push_back([this, &bot, mark](float y) {
+            push("Auto Swift", [this, &bot, mark](float y) {
                 toggle("Auto Swift", bot.autoSwift, 2, y, [&bot, mark] { bot.autoSwift = !bot.autoSwift; mark(); });
             });
-            rows.push_back([this, &bot, mark](float y) {
+            push("Extra Clicks", [this, &bot, mark](float y) {
                 number("Extra Clicks", fmt::format("{}", bot.extraClicks), y,
                     [&bot] { bot.extraClicks = std::max(0, bot.extraClicks - 1); },
                     [&bot, mark] { bot.extraClicks = std::min(50, bot.extraClicks + 1); mark(); });
             });
-            rows.push_back([this, &bot, mark](float y) {
+            push("Flip on Death", [this, &bot, mark](float y) {
                 toggle("Flip on Death", bot.flipOnDeath, 2, y, [&bot, mark] { bot.flipOnDeath = !bot.flipOnDeath; mark(); });
             });
             if (bot.flipOnDeath) {
-                rows.push_back([this, &bot](float y) {
+                push("Flip on Death", [this, &bot](float y) {
                     toggle("Swift", bot.flipSwift, 0, y, [&bot] { bot.flipSwift = !bot.flipSwift; });
                     toggle("Both Players", bot.flipBoth, 1, y, [&bot] { bot.flipBoth = !bot.flipBoth; });
                 });
-                rows.push_back([this, &bot, ticks](float y) {
+                push("Flip on Death", [this, &bot, ticks](float y) {
                     stepper("Before death", bot.flipBefore, 0, 960, 12, y, ticks(bot.flipBefore));
                 });
-                if (!bot.flipSwift) rows.push_back([this, &bot, ticks](float y) {
+                if (!bot.flipSwift) push("Flip on Death", [this, &bot, ticks](float y) {
                     stepper("Hold for", bot.flipLength, 0, 960, 12, y,
                         bot.flipLength ? ticks(bot.flipLength) : std::string("stay"));
                 });
             }
+            orbRows = true;
+            for (auto const& [name, value] : {
+                     std::pair<char const*, bool*> { "Auto Blue Orb", &bot.autoBlue },
+                     std::pair<char const*, bool*> { "Auto Black Orb", &bot.autoBlack },
+                     std::pair<char const*, bool*> { "Auto Pink Dash Orb", &bot.autoPinkDash },
+                     std::pair<char const*, bool*> { "Easy UFO Black Orb", &bot.easyUfo },
+                     std::pair<char const*, bool*> { "Auto Blue Pad", &bot.autoBluePad } }) {
+                push(name, [this, &bot, name, value](float y) {
+                    toggle(name, *value, 2, y, [&bot, value] {
+                        *value = !*value;
+                        if (bot.toolsActive()) bot.assisted = true;
+                    });
+                });
+            }
         }
+        orbRows = false;
+        other("Frame Fixes", bot.frameFixes);
+        other("Maintain Gravity", bot.maintainGravity);
+        other("Frame Advance", bot.stepper);
+        other("Speedhack", bot.speedhack);
+        other("Show Hitboxes", bot.showHitboxes);
+        other("Hitbox Trail", bot.showTrail);
+        other("Show Trajectory", bot.showPath);
+        other("No Death Effect", bot.noDeathEffect);
 
-        constexpr int PER_PAGE = 7;
+        constexpr int PER_PAGE = 5;
         int pages = std::max(1, ((int)rows.size() + PER_PAGE - 1) / PER_PAGE);
         m_utilPage = std::clamp(m_utilPage, 0, pages - 1);
         for (int i = 0; i < PER_PAGE && m_utilPage * PER_PAGE + i < (int)rows.size(); i++) {
-            rows[m_utilPage * PER_PAGE + i](232.f - i * 29.f);
+            rows[m_utilPage * PER_PAGE + i](170.f - i * 28.f);
         }
-        pager(m_utilPage, pages, 30);
+        if (rows.empty()) text(query.empty() ? "Turn off Pathfinder to use these" : "No tool matches that", 271, 120, .3f);
+        pager(m_utilPage, pages, 28);
     }
 
     void rebuild() {

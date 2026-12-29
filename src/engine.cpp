@@ -3,10 +3,12 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/CCScheduler.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <Geode/binding/EffectGameObject.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <algorithm>
 #include <chrono>
 #include <unordered_map>
+#include <unordered_set>
 
 using namespace geode::prelude;
 
@@ -21,6 +23,8 @@ namespace {
     bool g_sent[2] = {};              // current jump state per player
     int g_deathTick = 0;
     int g_lastTick = -1;              // last tick the bot acted on
+    std::unordered_set<GameObject*> g_usedOrbs[2]; // one auto click per orb per attempt
+    bool g_padClick[2] = {};          // a blue pad was just hit
     bool g_restoring = false;         // a backstep is loading a state
     int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
     int g_releaseAt = -1;
@@ -43,6 +47,28 @@ namespace {
     }
 
     // last recorded state of a button before `tick`
+    void clickOrbs(PlayerObject* player, int side) {
+        auto& bot = Bot::get();
+        if (!player) return;
+        if (g_padClick[side]) {
+            g_padClick[side] = false;
+            if (g_sent[side]) bot.send(false, 1, side == 0);
+            bot.send(true, 1, side == 0);
+            bot.send(false, 1, side == 0);
+        }
+        if (!player->m_touchingRings) return;
+        for (auto ring : CCArrayExt<GameObject*>(player->m_touchingRings)) {
+            auto type = ring->m_objectType;
+            bool wanted = (type == GameObjectType::GravityRing && bot.autoBlue)
+                || (type == GameObjectType::DropRing && (bot.autoBlack || (bot.easyUfo && player->m_isBird)))
+                || (type == GameObjectType::GravityDashRing && bot.autoPinkDash);
+            if (!wanted || !g_usedOrbs[side].insert(ring).second) continue;
+            if (g_sent[side]) bot.send(false, 1, side == 0); // a click needs a fresh press
+            bot.send(true, 1, side == 0);
+            bot.send(false, 1, side == 0);
+        }
+    }
+
     bool recordedState(int button, bool p1, int tick) {
         auto& v = Bot::get().inputs;
         for (auto it = v.rbegin(); it != v.rend(); ++it) {
@@ -105,6 +131,7 @@ void Bot::startFinder() {
     stop();
     // other tools would add inputs the search does not know about
     noclip = autoclicker = stepper = flipOnDeath = autoSwift = straightFly = maintainGravity = speedhack = false;
+    autoBlue = autoBlack = autoPinkDash = easyUfo = autoBluePad = false;
     extraClicks = 0;
     name = "pathfinder";
     startRecording();
@@ -283,6 +310,16 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         }
     }
 
+    void bumpPlayer(PlayerObject* player, EffectGameObject* object) {
+        GJBaseGameLayer::bumpPlayer(player, object);
+        auto& bot = Bot::get();
+        auto pl = PlayLayer::get();
+        if (!bot.autoBluePad || bot.mode == Mode::Play || !pl || static_cast<GJBaseGameLayer*>(pl) != this) return;
+        if (!player || !object || object->m_objectType != GameObjectType::GravityPad) return;
+        int side = player == m_player2 ? 1 : 0;
+        if (g_usedOrbs[side].insert(object).second) g_padClick[side] = true; // click on the next tick
+    }
+
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         auto& bot = Bot::get();
         auto pl = PlayLayer::get();
@@ -377,6 +414,12 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             }
         }
 
+        // each orb is only clicked once, and never during playback
+        if (m_player1 && !m_player1->m_isDead && bot.mode != Mode::Play) {
+            clickOrbs(m_player1, 0);
+            if (m_gameState.m_isDualMode) clickOrbs(m_player2, 1);
+        }
+
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
         g_tick = -1;
     }
@@ -454,6 +497,9 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         g_flipAt = g_releaseAt = -1;
         g_lastTick = -1;
+        g_usedOrbs[0].clear();
+        g_usedOrbs[1].clear();
+        g_padClick[0] = g_padClick[1] = false;
         if (bot.mode == Mode::Play) {
             // start from a clean button state; the macro presses again as needed
             for (int b = 1; b <= 3; b++) { bot.send(false, b, true); bot.send(false, b, false); }

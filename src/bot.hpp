@@ -60,6 +60,10 @@ struct Bot {
     bool straightFly = false;
     bool maintainGravity = false;
     int extraClicks = 0;
+    // swift click the moment you touch these orbs
+    bool autoBlue = false, autoBlack = false, autoPinkDash = false;
+    bool easyUfo = false;       // black orbs, only while in UFO
+    bool autoBluePad = false;   // swift click after a blue pad launches you
     bool showOverlay = true;
     bool rightButtons = false;
     bool showPath = false;
@@ -97,7 +101,7 @@ struct Bot {
     bool toolsActive() const {
         return noclip || autoclicker || speedhack || stepper || flipOnDeath
             || autoSwift || straightFly || maintainGravity || extraClicks > 0
-            || (showHitboxes && !hitboxOnDeath) || showTrail;
+            || (showHitboxes && !hitboxOnDeath) || showTrail || autoBlue || autoBlack || autoPinkDash || easyUfo || autoBluePad;
     }
     void startRecording();
     void startPlaying();
