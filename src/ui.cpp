@@ -114,8 +114,7 @@ namespace {
         sync("button-size", b.buttonSize, save); sync("button-alpha", b.buttonAlpha, save);
         sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
         sync("accent", b.accent, save); sync("buttons", b.buttons, save);
-        sync("lookahead", f.lookahead, save); sync("interval", f.interval, save);
-        sync("search-speed", f.speed, save); sync("auto-widen", f.autoWiden, save);
+        sync("finder-backstep", f.backstep, save); sync("finder-precision", f.interval, save);
     }
 
     CCLayerColor* box(float w, float h, ccColor4B color) {
@@ -348,15 +347,8 @@ class BotMenu : public geode::Popup {
             });
             // the search turns the other tools off, so show only its settings
             if (f.active) {
-                auto setting = [this, &row](char const* title, int& value, int low, int high) {
-                    number(title, fmt::format("{}", value), row(),
-                        [&value, low] { value = std::max(low, value - 1); },
-                        [&value, high] { value = std::min(high, value + 1); });
-                };
-                setting("Jump back", f.lookahead, 1, 100);
-                setting("Ticks/click", f.interval, 1, 60);
-                setting("Search speed", f.speed, 1, 30);
-                toggle("Auto Widen", f.autoWiden, 2, row(), [&f] { f.autoWiden = !f.autoWiden; });
+                stepper("Backstep", f.backstep, 24, 960, 24, row(), fmt::format("{}t", f.backstep));
+                stepper("Precision", f.interval, 1, 24, 2, row(), fmt::format("{}t", f.interval));
             }
             else {
             toggle("Noclip", bot.noclip, 2, row(), [&bot] { bot.noclip = !bot.noclip; });
@@ -480,6 +472,8 @@ class BotOverlay : public CCNode {
     CCMenu* m_menu = nullptr;
     CCLabelBMFont* m_status = nullptr;
     Ref<CCDrawNode> m_path;
+    CCNode* m_search = nullptr;         // the pathfinder's progress screen
+    CCLabelBMFont* m_searchText = nullptr;
     std::deque<CCRect> m_trail;
     int m_trailTick = 0;
     bool m_holding = false;
@@ -497,6 +491,24 @@ class BotOverlay : public CCNode {
         m_status->setScale(.6f);
         m_status->setOpacity(150);
         this->addChild(m_status);
+
+        m_search = CCNode::create();
+        auto shade = CCLayerColor::create({ 16, 7, 34, 245 }, size.width, size.height);
+        m_search->addChild(shade);
+        m_searchText = CCLabelBMFont::create("", "bigFont.fnt");
+        m_searchText->setAlignment(kCCTextAlignmentCenter);
+        m_searchText->setScale(.45f);
+        m_searchText->setPosition({ size.width / 2, size.height / 2 + 20 });
+        m_search->addChild(m_searchText);
+        auto searchMenu = CCMenu::create();
+        searchMenu->setPosition({ 0, 0 });
+        searchMenu->setTouchPriority(-501);
+        auto stop = button("STOP", true, 90, 32, 255, [] { Bot::get().stop(); });
+        stop->setPosition({ size.width / 2, size.height / 2 - 80 });
+        searchMenu->addChild(stop);
+        m_search->addChild(searchMenu);
+        m_search->setVisible(false);
+        this->addChild(m_search, 10);
         this->schedule(schedule_selector(BotOverlay::refresh));
         this->refresh(0);
         return true;
@@ -617,18 +629,24 @@ class BotOverlay : public CCNode {
             pl->handleButton(false, 1, true);
         }
         this->drawPath(pl);
-        this->setVisible(bot.showOverlay);
-        m_menu->setEnabled(bot.showOverlay);
+        bool searching = bot.finder.active;
+        this->setVisible(bot.showOverlay || searching);
+        m_menu->setVisible(bot.showOverlay && !searching);
+        m_menu->setEnabled(bot.showOverlay && !searching);
+        m_search->setVisible(searching);
+        if (searching) {
+            auto const& f = bot.finder;
+            m_searchText->setString(fmt::format(
+                "PATHFINDING\n\nStage {}   Best {:.1f}%\nAttempt {}\n{}",
+                f.nodes.size() + 1, f.bestPercent, f.attempts, f.trying).c_str());
+            m_searchText->limitLabelWidth(CCDirector::get()->getWinSize().width - 40, .45f, .1f);
+        }
 #ifdef GEODE_IS_DESKTOP
         if (bot.showOverlay && !pl->m_isPaused) PlatformToolbox::showCursor();
 #endif
-        auto const& f = bot.finder;
-        auto status = f.active
-            ? fmt::format("searching: best {:.1f}%  deaths {}  choices {}  tick {}", f.bestPercent, f.attempts,
-                f.dropped + (int)f.nodes.size(), pl->m_gameState.m_currentProgress)
-            : fmt::format("tick {}  inputs {}", pl->m_gameState.m_currentProgress, bot.inputs.size());
+        auto status = fmt::format("tick {}  inputs {}", pl->m_gameState.m_currentProgress, bot.inputs.size());
         m_status->setString(status.c_str());
-        m_status->setVisible(bot.showStatus);
+        m_status->setVisible(bot.showStatus && !searching);
 
         auto state = fmt::format("{}{}{}{}{}{}", (int)bot.mode, bot.flipOnDeath, bot.stepper,
             m_holding, bot.finder.active, bot.revision);
