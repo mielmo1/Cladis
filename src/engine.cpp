@@ -5,6 +5,7 @@
 #include <Geode/modify/PlayerObject.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <algorithm>
+#include <chrono>
 #include <unordered_map>
 
 using namespace geode::prelude;
@@ -109,103 +110,83 @@ void Bot::startFinder() {
     extraClicks = 0;
     name = "pathfinder";
     startRecording();
-    if (!pl->m_isPracticeMode) pl->togglePracticeMode(true);
-    pl->removeAllCheckpoints();
+    if (pl->m_isPracticeMode) pl->togglePracticeMode(false);
+    pl->fullReset();
     auto& f = finder;
     f.nodes.clear();
-    f.dropped = f.best = f.attempts = 0;
-    f.dead.clear();
-    f.retry = false;
+    f.path.clear();
+    f.step = f.attempts = 0;
+    f.reach = f.backstep;
     f.bestPercent = 0;
-    f.window = f.lookahead;
-    f.stale = f.jumps = 0;
-    f.replay = false;
+    f.trying = "first run with no clicks";
     f.active = true;
 }
 
 void Bot::endFinder(std::string const& why) {
     if (!finder.active) return;
     finder.active = false;
-    finder.retry = false;
     finder.nodes.clear();
-    finder.dead.clear();
+    finder.path.clear();
     mode = Mode::Idle;
     notify(save() ? why + " (saved as " + name + ")" : why);
 }
 
 namespace {
-    std::string stateKey(PlayLayer* pl, unsigned int tick, bool hold) {
-        auto one = [](PlayerObject* p) {
-            if (!p) return std::string();
-            return fmt::format("{},{},{},{}{}{}{}{}{}{}{}{},{}",
-                std::lround(p->m_position.x), std::lround(p->m_position.y * 4),
-                std::lround(p->m_yVelocity * 8),
-                (int)p->m_isUpsideDown, (int)p->m_isOnGround, (int)p->m_isShip, (int)p->m_isBall,
-                (int)p->m_isBird, (int)p->m_isDart, (int)p->m_isRobot, (int)p->m_isSpider,
-                (int)p->m_isSwing, std::lround(p->m_vehicleSize * 10));
-        };
-        auto key = fmt::format("{}|{}|{}", tick, (int)hold, one(pl->m_player1));
-        if (pl->m_gameState.m_isDualMode) key += "|" + one(pl->m_player2);
-        return key;
-    }
-
-    void finderStep(PlayLayer* pl) {
-        auto& bot = Bot::get();
-        auto& f = bot.finder;
-        if (!f.nodes.empty() && f.since < f.interval) { f.since++; return; }
-
-        unsigned int tick = currentTick(pl);
-        bool hold = g_sent[0]; // try keeping the button as it is first
-        auto key = stateKey(pl, tick, hold);
-        if (f.dead.contains(key)) { f.retry = true; return; } // been here, it fails
-
-        Finder::Node node;
-        static_cast<State&>(node) = bot.capture();
-        node.key = key;
-        f.nodes.push_back(node);
-        f.since = 1;
-        if (f.nodes.size() > 400) {
-            f.nodes.pop_front();
-            f.dropped++;
-        }
-        f.best = std::max(f.best, f.dropped + (int)f.nodes.size());
-        if (pl->getCurrentPercent() > f.bestPercent + .1f) {
-            f.bestPercent = pl->getCurrentPercent();
-            f.stale = f.jumps = 0;
-        }
-    }
-
-    void finderRetry() {
-        auto& bot = Bot::get();
-        auto& f = bot.finder;
-        auto pl = PlayLayer::get();
-        f.retry = false;
-        if (!pl || !f.active) return;
+    void finderRestart(PlayLayer* pl) {
+        auto& f = Bot::get().finder;
+        pl->resetLevel();
+        pl->m_extraDelta = 0; // identical timing on every attempt
+        f.step = 0;
         f.attempts++;
+    }
 
-        // both options failed: remember that state and go back one choice
-        while (!f.nodes.empty() && f.nodes.back().flipped) {
-            f.dead.insert(f.nodes.back().key);
-            f.nodes.pop_back();
+    // called when an attempt dies after `death` steps
+    void finderDied(PlayLayer* pl, int death) {
+        static constexpr int HOLDS[] = { 3, 16, 32, 60, 110, 200 };
+        auto& bot = Bot::get();
+        auto& f = bot.finder;
+
+        if (f.nodes.empty()) f.nodes.push_back({ death, 0 });
+        else if (f.path.size() == f.nodes.size()) {
+            // was the newest press an improvement?
+            if (death > f.nodes.back().death + 6) f.nodes.push_back({ death, 0 });
+            else f.path.pop_back();
         }
 
-        // no progress for a while: the mistake is further back, so skip there
-        if (++f.stale > 40 && f.nodes.size() > 1) {
-            f.stale = 0;
-            f.jumps++;
-            f.window = f.lookahead * (f.autoWiden ? f.jumps : 1);
-            int jump = std::min(f.window, (int)f.nodes.size() - 1);
-            while (jump-- > 0) f.nodes.pop_back();
-            while (!f.nodes.empty() && f.nodes.back().flipped) f.nodes.pop_back();
+        while (true) {
+            auto& node = f.nodes.back();
+            int earliest = f.path.empty() ? 1 : f.path.back().start + f.path.back().hold + 1;
+            while (true) {
+                int option = node.next;
+                int back = f.interval * (1 + option / 6);
+                if (back > f.reach || node.death - back < earliest) break;
+                node.next++;
+                Finder::Press press { node.death - back, HOLDS[option % 6] };
+                f.path.push_back(press);
+                f.trying = fmt::format("click {} ticks before the death, hold {}", back, press.hold);
+                return finderRestart(pl);
+            }
+            // nothing worked here: undo the previous press and try its next option
+            if (f.nodes.size() > 1) {
+                f.nodes.pop_back();
+                f.path.pop_back();
+            }
+            else if (f.reach < 1920) {
+                f.reach *= 2; // look further back and go again
+                node.next = 0;
+            }
+            else return bot.endFinder("No path found");
         }
-        if (f.nodes.empty()) return bot.endFinder("No path found with these settings");
+    }
 
-        auto& node = f.nodes.back();
-        node.hold = !node.hold;
-        node.flipped = true;
-        bot.restore(node);
-        bot.send(node.hold, 1, true);
-        f.since = 1;
+    // one physics step of the current attempt
+    void finderPress(Bot& bot) {
+        auto& f = bot.finder;
+        for (auto const& press : f.path) {
+            if (press.start == f.step) bot.send(true, 1, true);
+            if (press.start + press.hold == f.step) bot.send(false, 1, true);
+        }
+        f.step++;
     }
 }
 
@@ -410,14 +391,19 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
         g_slicing = bot.tpsBypass;
 
         if (bot.finder.active) {
-            // search speed 1 is about normal speed at 60 FPS
-            int steps = bot.finder.speed * 4;
-            for (int i = 0; i < steps && bot.finder.active; i++) {
-                if (bot.finder.retry || m_player1->m_isDead) finderRetry();
-                else finderStep(pl);
-                if (!bot.finder.active) break;
-                if (bot.finder.retry) continue;
+            // run as many steps as fit in part of a frame, so the screen stays responsive
+            auto began = std::chrono::steady_clock::now();
+            while (bot.finder.active) {
+                if (std::chrono::steady_clock::now() - began > std::chrono::milliseconds(30)) break;
+                if (m_player1->m_isDead) {
+                    finderDied(pl, bot.finder.step);
+                    continue;
+                }
+                finderPress(bot);
                 GJBaseGameLayer::update(step);
+                float percent = pl->getCurrentPercent();
+                bot.finder.bestPercent = std::max(bot.finder.bestPercent, percent);
+                if (percent >= 100.f) bot.endFinder("Path found");
             }
         }
         else if (bot.stepper) {
@@ -481,9 +467,6 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         g_flipAt = g_releaseAt = -1;
         g_lastTick = -1;
-        if (bot.finder.active) {
-            bot.finder.retry = false;
-        }
         if (bot.mode == Mode::Play) {
             // start from a clean button state; the macro presses again as needed
             for (int b = 1; b <= 3; b++) { bot.send(false, b, true); bot.send(false, b, false); }
@@ -519,10 +502,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         PlayLayer::destroyPlayer(player, object);
         m_isTestMode = test;
 
-        if (!wasDead && player && player->m_isDead && bot.finder.active) {
-            bot.finder.retry = true;
-        }
-        else if (!wasDead && player && player->m_isDead && bot.mode != Mode::Play) {
+        if (!wasDead && player && player->m_isDead && bot.mode != Mode::Play) {
             g_died[player == m_player2 ? 1 : 0] = true;
             g_deathTick = currentTick(this);
         }
@@ -577,7 +557,7 @@ class $modify(BotPlayLayer, PlayLayer) {
 
 class $modify(BotPlayerObject, PlayerObject) {
     void playDeathEffect() {
-        if (Bot::get().noDeathEffect) return;
+        if (Bot::get().noDeathEffect || Bot::get().finder.active) return;
         PlayerObject::playDeathEffect();
     }
 };
