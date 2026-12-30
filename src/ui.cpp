@@ -1199,7 +1199,7 @@ void openBotMenu() {
 }
 
 // ---------- in-level buttons and trajectory ----------
-namespace { void runAction(int action); }
+namespace { void runBotAction(int action); }
 
 class BotOverlay : public CCNode {
     CCMenu* m_menu = nullptr;
@@ -1422,7 +1422,7 @@ class BotOverlay : public CCNode {
             bot.maintainGravity, bot.noDeathEffect, bot.autoBlue, bot.autoBlack, bot.autoPinkDash,
             bot.easyUfo, bot.autoBluePad, bot.follow };
         for (int i = ACTIONS; i < KEY_ACTIONS; i++) {
-            if (sideOn(i)) add(i, lit[i - ACTIONS], [i] { runAction(i); });
+            if (sideOn(i)) add(i, lit[i - ACTIONS], [i] { runBotAction(i); });
         }
     }
 
@@ -1476,7 +1476,7 @@ namespace {
         return pl && pl->m_uiLayer ? pl->m_uiLayer->getChildByType<BotOverlay>(0) : nullptr;
     }
 
-    void runAction(int action) {
+    void runBotAction(int action) {
         auto& b = Bot::get();
         // changing tools would upset a running search
         if (b.finder.active && action != 2 && action != 4 && action != 5) return;
@@ -1571,7 +1571,7 @@ $execute {
         if (menu || pl->m_isPaused || CCIMEDispatcher::sharedDispatcher()->hasDelegate()) return false;
         auto key = pressed.toString();
         for (int i = 0; i < KEY_ACTIONS; i++) {
-            if (boundKey(i) == key) { runAction(i); return true; }
+            if (boundKey(i) == key) { runBotAction(i); return true; }
         }
         return false;
     }, Priority::VeryEarly).leak();
