@@ -1,4 +1,5 @@
 #pragma once
+#include <deque>
 #include <Geode/Geode.hpp>
 #include <Geode/binding/CheckpointObject.hpp>
 #include <Geode/binding/GameObject.hpp>
@@ -29,7 +30,7 @@ struct State {
 // a new press some way before the death point.
 struct Finder {
     struct Press { int start, hold; };
-    struct Node { int death; int next; };   // where we died, which option is next
+    struct Node { int death; int next; std::vector<int> orbs; bool flying = false; };
     struct Point { int step; State state; };
 
     bool fast = true;           // resume from saved points (saved setting)
@@ -38,6 +39,14 @@ struct Finder {
     bool resumed = false, verifying = false;
     int changed = 0;            // earliest step where the presses differ from last attempt
     std::vector<Point> points;
+
+    // for the search screen: the path of this attempt and of recent ones
+    std::deque<std::pair<int, cocos2d::CCPoint>> trail;
+    std::deque<std::vector<cocos2d::CCPoint>> tried;
+    cocos2d::CCPoint front;     // position of the furthest moment reached
+    int frontStep = 0;
+    std::vector<int> orbSteps;  // steps where this attempt began touching an orb
+    bool touchingOrb = false;
 
     bool active = false;
     bool starting = false;       // setting up a search, before it is active
@@ -116,6 +125,7 @@ struct Bot {
     }
     void startRecording();
     void startPlaying();
+    void reRecord();            // while playing: keep what has run, record from here
     void stop();
     void startFinder();
     void endFinder(std::string const& why); // stops and keeps what it found

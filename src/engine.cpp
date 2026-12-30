@@ -133,6 +133,21 @@ void Bot::startPlaying() {
     notify("Playing " + name);
 }
 
+void Bot::reRecord() {
+    auto pl = PlayLayer::get();
+    if (!pl || mode != Mode::Play || !pl->m_player1 || pl->m_player1->m_isDead) return;
+    int now = currentTick(pl);
+    std::erase_if(inputs, [now](Input const& i) { return i.tick >= now; });
+    fixes.erase(fixes.lower_bound(now), fixes.end());
+    mode = Mode::Record;
+    assisted = true;
+    g_resync = true; // release or hold to match what the player is really doing
+    g_checkpoints.clear();
+    if (!pl->m_isPracticeMode) pl->togglePracticeMode(true);
+    pl->markCheckpoint(); // so a death comes back here and keeps the first part
+    notify("Recording from here");
+}
+
 void Bot::startFinder() {
     auto pl = PlayLayer::get();
     if (!pl) return;
@@ -153,6 +168,12 @@ void Bot::startFinder() {
     f.step = f.attempts = 0;
     f.reach = f.backstep;
     f.points.clear();
+    f.trail.clear();
+    f.tried.clear();
+    f.frontStep = 0;
+    f.orbSteps.clear();
+    f.touchingOrb = false;
+    f.front = pl->m_player1 ? pl->m_player1->getPosition() : cocos2d::CCPoint { 0, 0 };
     f.changed = 0;
     f.useFast = true;
     f.resumed = f.verifying = false;
@@ -179,6 +200,12 @@ namespace {
     void finderRestart(PlayLayer* pl) {
         auto& bot = Bot::get();
         auto& f = bot.finder;
+        if (f.trail.size() > 1) {
+            std::vector<cocos2d::CCPoint> line;
+            for (auto const& sample : f.trail) line.push_back(sample.second);
+            f.tried.push_back(std::move(line));
+            if (f.tried.size() > 60) f.tried.pop_front();
+        }
         if (!f.fast || !f.useFast) f.points.clear();
         // only points saved before the first changed press are still valid
         while (!f.points.empty() && f.points.back().step > f.changed) f.points.pop_back();
@@ -192,6 +219,10 @@ namespace {
             pl->resetLevel();
             f.step = 0;
         }
+        // keep the part of the path this attempt shares with the last one
+        while (!f.trail.empty() && f.trail.back().first > f.step) f.trail.pop_back();
+        while (!f.orbSteps.empty() && f.orbSteps.back() > f.step) f.orbSteps.pop_back();
+        f.touchingOrb = false;
         pl->m_extraDelta = 0; // identical timing on every attempt
         f.attempts++;
     }
@@ -199,9 +230,18 @@ namespace {
     // called when an attempt dies after `death` steps
     void finderDied(PlayLayer* pl, int death) {
         static constexpr int HOLDS[] = { 3, 16, 32, 60, 110, 200 };
+        static constexpr int FLY_HOLDS[] = { 6, 12, 24, 48, 96, 180 }; // ship and wave
         auto& bot = Bot::get();
         auto& f = bot.finder;
 
+        // what this attempt saw, kept with the node so retries use the same orbs
+        auto makeNode = [&f, pl, death] {
+            auto player = pl->m_player1;
+            std::vector<int> recent; // only orbs within two seconds of the death
+            for (int step : f.orbSteps) if (step > death - 480) recent.push_back(step);
+            return Finder::Node { death, 0, std::move(recent),
+                player && (player->m_isShip || player->m_isDart) };
+        };
         auto dropPress = [&f] {
             f.changed = std::min(f.changed, f.path.back().start);
             f.path.pop_back();
@@ -215,12 +255,12 @@ namespace {
             while (keep < f.path.size() && f.path[keep].start < death) keep++;
             f.path.resize(keep);
             f.nodes.resize(keep);
-            f.nodes.push_back({ death, 0 });
+            f.nodes.push_back(makeNode());
         }
-        else if (f.nodes.empty()) f.nodes.push_back({ death, 0 });
+        else if (f.nodes.empty()) f.nodes.push_back(makeNode());
         else if (f.path.size() == f.nodes.size()) {
             // was the newest press an improvement?
-            if (death > f.nodes.back().death + 6) f.nodes.push_back({ death, 0 });
+            if (death > f.nodes.back().death + 6) f.nodes.push_back(makeNode());
             else dropPress();
         }
 
@@ -229,7 +269,19 @@ namespace {
             int earliest = f.path.empty() ? 1 : f.path.back().start + f.path.back().hold + 1;
             int coarse = f.reach / f.interval;
             while (true) {
-                int option = node.next;
+                // first: click at the moment an orb was reached, tap or hold
+                int orbOptions = static_cast<int>(node.orbs.size()) * 2;
+                if (node.next < orbOptions) {
+                    int choice = node.next++;
+                    int start = node.orbs[node.orbs.size() - 1 - choice / 2]; // nearest first
+                    if (start < earliest || start >= node.death) continue;
+                    Finder::Press press { start, choice % 2 ? 40 : 3 };
+                    f.path.push_back(press);
+                    f.changed = std::min(f.changed, press.start);
+                    f.trying = fmt::format("click on an orb, hold {}", press.hold);
+                    return finderRestart(pl);
+                }
+                int option = node.next - orbOptions;
                 int slot = option / 6;
                 bool fine = slot >= coarse;
                 if (fine && f.interval == 1) break;
@@ -238,11 +290,11 @@ namespace {
                 int back = fine ? n + n / (f.interval - 1) + 1 : f.interval * (slot + 1);
                 if (back > f.reach || node.death - back < earliest) {
                     if (fine) break;
-                    node.next = coarse * 6;
+                    node.next = orbOptions + coarse * 6;
                     continue;
                 }
                 node.next++;
-                Finder::Press press { node.death - back, HOLDS[option % 6] };
+                Finder::Press press { node.death - back, (node.flying ? FLY_HOLDS : HOLDS)[option % 6] };
                 f.path.push_back(press);
                 f.changed = std::min(f.changed, press.start);
                 f.trying = fmt::format("click {} ticks before the death, hold {}", back, press.hold);
@@ -543,6 +595,17 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                 bot.finder.bestPercent = std::max(bot.finder.bestPercent, percent);
                 auto& f = bot.finder;
                 if (!f.active) break;
+                bool touching = m_player1->m_touchingRings && m_player1->m_touchingRings->count() > 0;
+                if (touching && !f.touchingOrb) f.orbSteps.push_back(f.step);
+                f.touchingOrb = touching;
+                if (f.step % 4 == 0 || m_player1->m_isDead) {
+                    f.trail.push_back({ f.step, m_player1->getPosition() });
+                    if (f.trail.size() > 150) f.trail.pop_front();
+                    if (f.step > f.frontStep) {
+                        f.frontStep = f.step;
+                        f.front = m_player1->getPosition();
+                    }
+                }
                 if (percent >= 100.f) {
                     if (!f.resumed) bot.endFinder("Path found");
                     else {

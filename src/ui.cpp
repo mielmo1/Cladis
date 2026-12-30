@@ -1067,7 +1067,10 @@ class BotMenu : public geode::Popup {
             float y = 234;
             auto row = [&y] { float current = y; y -= 26; return current; };
             float top = row();
-            add("Record", bot.mode == Mode::Record, 165, top, 96, [&bot] { bot.startRecording(); });
+            if (bot.mode == Mode::Play) {
+                add("Re-record", false, 165, top, 96, [this, &bot] { bot.reRecord(); });
+            }
+            else add("Record", bot.mode == Mode::Record, 165, top, 96, [&bot] { bot.startRecording(); });
             add("Play", bot.mode == Mode::Play, 271, top, 96, [&bot] { bot.startPlaying(); });
             add("Stop", false, 377, top, 96, [&bot] { bot.stop(); });
             float second = row();
@@ -1206,6 +1209,7 @@ class BotOverlay : public CCNode {
     CCLabelBMFont* m_status = nullptr;
     Ref<CCDrawNode> m_path;
     CCNode* m_search = nullptr;         // the pathfinder's progress screen
+    CCDrawNode* m_map = nullptr;        // obstacles and tried paths on that screen
     CCLabelBMFont* m_searchText = nullptr;
     std::deque<CCRect> m_trail;
     int m_trailTick = 0;
@@ -1226,18 +1230,20 @@ class BotOverlay : public CCNode {
         this->addChild(m_status);
 
         m_search = CCNode::create();
-        auto shade = CCLayerColor::create({ 16, 7, 34, 245 }, size.width, size.height);
+        auto shade = CCLayerColor::create({ 16, 7, 34, 255 }, size.width, size.height);
         m_search->addChild(shade);
+        m_map = canvas();
+        m_search->addChild(m_map);
         m_searchText = CCLabelBMFont::create("", "bigFont.fnt");
         m_searchText->setAlignment(kCCTextAlignmentCenter);
-        m_searchText->setScale(.45f);
-        m_searchText->setPosition({ size.width / 2, size.height / 2 + 20 });
+        m_searchText->setScale(.32f);
+        m_searchText->setPosition({ size.width / 2, size.height - 36 });
         m_search->addChild(m_searchText);
         auto searchMenu = CCMenu::create();
         searchMenu->setPosition({ 0, 0 });
         searchMenu->setTouchPriority(-501);
         auto stop = button("STOP", true, 90, 32, 255, [] { Bot::get().stop(); });
-        stop->setPosition({ size.width / 2, size.height / 2 - 80 });
+        stop->setPosition({ size.width / 2, 26 });
         searchMenu->addChild(stop);
         m_search->addChild(searchMenu);
         m_search->setVisible(false);
@@ -1266,6 +1272,56 @@ class BotOverlay : public CCNode {
     }
 
     // red = hazard, blue = solid, green = orbs, pads and portals
+    // the view only moves when the search gets further, so the game looks paused
+    void drawSearchMap(PlayLayer* pl) {
+        auto& f = Bot::get().finder;
+        auto size = CCDirector::get()->getWinSize();
+        CCPoint shift { size.width * .5f - f.front.x, size.height * .45f - f.front.y };
+        auto place = [&shift](CCPoint const& p) { return CCPoint { p.x + shift.x, p.y + shift.y }; };
+        auto seen = [&size](CCPoint const& p) {
+            return p.x > -40 && p.x < size.width + 40 && p.y > -40 && p.y < size.height + 40;
+        };
+        m_map->clear();
+
+        if (pl->m_objects) {
+            int drawn = 0;
+            for (auto object : CCArrayExt<GameObject*>(pl->m_objects)) {
+                if (std::abs(object->getPositionX() - f.front.x) > size.width) continue;
+                auto type = object->m_objectType;
+                bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
+                bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
+                if (!hazard && !solid) continue;
+                auto rect = object->getObjectRect();
+                auto corner = place(rect.origin);
+                if (!seen(corner)) continue;
+                float w = rect.size.width, h = rect.size.height;
+                CCPoint points[4] = { corner, { corner.x + w, corner.y },
+                    { corner.x + w, corner.y + h }, { corner.x, corner.y + h } };
+                auto color = hazard ? ccc4f(1.f, .2f, .25f, 1.f) : ccc4f(.25f, .55f, 1.f, 1.f);
+                auto fill = color;
+                fill.a = .25f;
+                m_map->drawPolygon(points, 4, fill, .5f, color);
+                if (++drawn >= 600) break;
+            }
+        }
+
+        auto line = [&](CCPoint const& a, CCPoint const& b, float width, ccColor4F const& color) {
+            auto from = place(a), to = place(b);
+            if (seen(from) || seen(to)) m_map->drawSegment(from, to, width, color);
+        };
+        int count = f.tried.size();
+        for (int i = 0; i < count; i++) {
+            auto const& path = f.tried[i];
+            float age = (i + 1.f) / count; // newer attempts are brighter
+            auto color = ccc4f(.75f, .35f, 1.f, .12f + .45f * age);
+            for (size_t n = 1; n < path.size(); n++) line(path[n - 1], path[n], .6f, color);
+            if (!path.empty() && seen(place(path.back())))
+                m_map->drawDot(place(path.back()), 2.f, ccc4f(1.f, .3f, .3f, .2f + .6f * age));
+        }
+        for (size_t n = 1; n < f.trail.size(); n++)
+            line(f.trail[n - 1].second, f.trail[n].second, 1.2f, ccc4f(1.f, 1.f, 1.f, 1.f));
+    }
+
     void drawHitboxes(PlayLayer* pl) {
         auto& bot = Bot::get();
         auto player = pl->m_player1;
@@ -1373,7 +1429,8 @@ class BotOverlay : public CCNode {
             m_searchText->setString(fmt::format(
                 "PATHFINDING\n\nStage {}   Best {:.1f}%\nTry {}\n{}",
                 f.nodes.size() + 1, f.bestPercent, f.attempts, f.trying).c_str());
-            m_searchText->limitLabelWidth(CCDirector::get()->getWinSize().width - 40, .45f, .1f);
+            m_searchText->limitLabelWidth(CCDirector::get()->getWinSize().width - 40, .32f, .1f);
+            this->drawSearchMap(pl);
         }
 #ifdef GEODE_IS_DESKTOP
         if (bot.showOverlay && !pl->m_isPaused) PlatformToolbox::showCursor();
