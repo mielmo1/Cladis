@@ -178,7 +178,7 @@ namespace {
         sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
         sync("accent", b.accent, save); sync("buttons", b.buttons, save);
         sync("finder-backstep", f.backstep, save); sync("finder-precision", f.interval, save);
-        sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-budget-2", f.budget, save);
+        sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-short-clicks", f.shortClicks, save); sync("finder-level-view", f.levelView, save); sync("finder-budget-2", f.budget, save);
     }
 
     ccColor4F toFloat(ccColor4B c, float alpha) {
@@ -741,7 +741,7 @@ class BotMenu : public geode::Popup {
         static constexpr Item ITEMS[] = {
             { "Record", 0 }, { "Play", 0 }, { "Frame Fixes", 0 }, { "Maintain Gravity", 0 },
             { "Frame Advance", 0 }, { "Follow (2 Player)", 0 }, { "Speedhack", 0 },
-            { "Macros", 1 }, { "Pathfinder", 7 }, { "Fast Restart", 7 }, { "Search time", 7 },
+            { "Macros", 1 }, { "Pathfinder", 7 }, { "Fast Restart", 7 }, { "Show Level", 7 }, { "Short Clicks", 7 }, { "Search time", 7 },
             { "Backstep", 7 }, { "Precision", 7 }, { "Noclip", 2 }, { "Autoclicker", 2 },
             { "Straight Fly", 2 }, { "Auto Swift", 2 }, { "Extra Clicks", 2 }, { "Flip on Death", 2 },
             { "Show Hitboxes", 2 }, { "Hitbox Trail", 2 }, { "Show Trajectory", 2 },
@@ -861,6 +861,12 @@ class BotMenu : public geode::Popup {
             toggle("Pathfinder", f.active, 2, y, [&bot] { bot.finder.active ? bot.stop() : bot.startFinder(); });
         });
         push("Pathfinder", [this, &f](float y) {
+            toggle("Short Clicks", f.shortClicks, 2, y, [&f] { f.shortClicks = !f.shortClicks; });
+        });
+        push("Pathfinder", [this, &f](float y) {
+            toggle("Show Level", f.levelView, 2, y, [&f] { f.levelView = !f.levelView; });
+        });
+        push("Pathfinder", [this, &f](float y) {
             toggle("Fast Restart", f.fast, 2, y, [&f] { f.fast = !f.fast; });
         });
         push("Pathfinder", [this, &f](float y) {
@@ -958,11 +964,11 @@ class BotMenu : public geode::Popup {
         other("Show Trajectory", bot.showPath);
         other("No Death Effect", bot.noDeathEffect);
 
-        constexpr int PER_PAGE = 5;
+        int const PER_PAGE = finderPage ? 7 : 5;
         int pages = std::max(1, ((int)rows.size() + PER_PAGE - 1) / PER_PAGE);
         m_utilPage = std::clamp(m_utilPage, 0, pages - 1);
         for (int i = 0; i < PER_PAGE && m_utilPage * PER_PAGE + i < (int)rows.size(); i++) {
-            rows[m_utilPage * PER_PAGE + i](finderPage ? 225.f - i * 32.f : 170.f - i * 28.f);
+            rows[m_utilPage * PER_PAGE + i](finderPage ? 225.f - i * 26.f : 170.f - i * 28.f);
         }
         if (rows.empty()) text(query.empty() ? "Turn off Pathfinder to use these" : "No tool matches that", 271, 120, .3f);
         if (finderPage) text("Classic levels only. Turn the switch off to stop.", 271, 52, .26f);
@@ -1209,6 +1215,8 @@ class BotOverlay : public CCNode {
     CCLabelBMFont* m_status = nullptr;
     Ref<CCDrawNode> m_path;
     CCNode* m_search = nullptr;         // the pathfinder's progress screen
+    CCLayerColor* m_shade = nullptr;    // hides the game behind the simple map
+    CCLayerColor* m_banner = nullptr;
     CCDrawNode* m_map = nullptr;        // obstacles and tried paths on that screen
     CCLabelBMFont* m_searchText = nullptr;
     std::deque<CCRect> m_trail;
@@ -1230,8 +1238,12 @@ class BotOverlay : public CCNode {
         this->addChild(m_status);
 
         m_search = CCNode::create();
-        auto shade = CCLayerColor::create({ 16, 7, 34, 255 }, size.width, size.height);
-        m_search->addChild(shade);
+        m_shade = CCLayerColor::create({ 16, 7, 34, 255 }, size.width, size.height);
+        m_search->addChild(m_shade);
+        // keeps the progress text readable over the level
+        m_banner = CCLayerColor::create({ 16, 7, 34, 170 }, size.width, 72);
+        m_banner->setPosition({ 0, size.height - 72 });
+        m_search->addChild(m_banner);
         m_map = canvas();
         m_search->addChild(m_map);
         m_searchText = CCLabelBMFont::create("", "bigFont.fnt");
@@ -1276,14 +1288,22 @@ class BotOverlay : public CCNode {
     void drawSearchMap(PlayLayer* pl) {
         auto& f = Bot::get().finder;
         auto size = CCDirector::get()->getWinSize();
-        CCPoint shift { size.width * .5f - f.front.x, size.height * .45f - f.front.y };
+        // level view draws in level coordinates on top of the real game
+        bool level = f.levelView && m_path;
+        m_shade->setVisible(!level);
+        m_banner->setVisible(level);
+        CCDrawNode* target = level ? m_path.data() : m_map;
+        CCPoint shift = level ? CCPoint { 0, 0 }
+            : CCPoint { size.width * .5f - f.front.x, size.height * .45f - f.front.y };
+        float nearX = pl->m_player1 ? pl->m_player1->getPositionX() : f.front.x;
         auto place = [&shift](CCPoint const& p) { return CCPoint { p.x + shift.x, p.y + shift.y }; };
-        auto seen = [&size](CCPoint const& p) {
+        auto seen = [&size, level, nearX](CCPoint const& p) {
+            if (level) return std::abs(p.x - nearX) < 900.f; // the camera does the rest
             return p.x > -40 && p.x < size.width + 40 && p.y > -40 && p.y < size.height + 40;
         };
         m_map->clear();
 
-        if (pl->m_objects) {
+        if (!level && pl->m_objects) {
             int drawn = 0;
             for (auto object : CCArrayExt<GameObject*>(pl->m_objects)) {
                 if (std::abs(object->getPositionX() - f.front.x) > size.width) continue;
@@ -1291,6 +1311,22 @@ class BotOverlay : public CCNode {
                 bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
                 bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
                 if (!hazard && !solid) continue;
+                // saws are circles: use their radius, not the box around the sprite
+                if (object->m_objectRadius > 0.f) {
+                    float radius = object->m_objectRadius * std::abs(object->getScaleX());
+                    auto center = place(object->getPosition());
+                    if (center.x < -radius || center.x > size.width + radius
+                        || center.y < -radius || center.y > size.height + radius) continue;
+                    CCPoint ring[32];
+                    for (int i = 0; i < 32; i++) {
+                        float angle = i * 6.2831853f / 32;
+                        ring[i] = { center.x + radius * std::cos(angle), center.y + radius * std::sin(angle) };
+                    }
+                    auto edge = ccc4f(1.f, .2f, .25f, 1.f);
+                    m_map->drawPolygon(ring, 32, ccc4f(1.f, .2f, .25f, .25f), .5f, edge);
+                    if (++drawn >= 600) break;
+                    continue;
+                }
                 auto rect = object->getObjectRect();
                 auto corner = place(rect.origin);
                 if (!seen(corner)) continue;
@@ -1307,7 +1343,7 @@ class BotOverlay : public CCNode {
 
         auto line = [&](CCPoint const& a, CCPoint const& b, float width, ccColor4F const& color) {
             auto from = place(a), to = place(b);
-            if (seen(from) || seen(to)) m_map->drawSegment(from, to, width, color);
+            if (seen(from) || seen(to)) target->drawSegment(from, to, width, color);
         };
         int count = f.tried.size();
         for (int i = 0; i < count; i++) {
@@ -1316,7 +1352,7 @@ class BotOverlay : public CCNode {
             auto color = ccc4f(.75f, .35f, 1.f, .12f + .45f * age);
             for (size_t n = 1; n < path.size(); n++) line(path[n - 1], path[n], .6f, color);
             if (!path.empty() && seen(place(path.back())))
-                m_map->drawDot(place(path.back()), 2.f, ccc4f(1.f, .3f, .3f, .2f + .6f * age));
+                target->drawDot(place(path.back()), 2.f, ccc4f(1.f, .3f, .3f, .2f + .6f * age));
         }
         for (size_t n = 1; n < f.trail.size(); n++)
             line(f.trail[n - 1].second, f.trail[n].second, 1.2f, ccc4f(1.f, 1.f, 1.f, 1.f));

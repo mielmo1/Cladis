@@ -171,6 +171,7 @@ void Bot::startFinder() {
     f.trail.clear();
     f.tried.clear();
     f.frontStep = 0;
+    f.trimming = f.trial = false;
     f.orbSteps.clear();
     f.touchingOrb = false;
     f.front = pl->m_player1 ? pl->m_player1->getPosition() : cocos2d::CCPoint { 0, 0 };
@@ -227,6 +228,41 @@ namespace {
         f.attempts++;
     }
 
+    // try the next held press as a 1 tick click; false when none are left
+    bool shortenNext(Finder& f) {
+        while (f.trimIndex < (int)f.path.size() && f.path[f.trimIndex].hold <= 1) f.trimIndex++;
+        if (f.trimIndex >= (int)f.path.size()) return false;
+        f.trimOld = f.path[f.trimIndex].hold;
+        f.path[f.trimIndex].hold = 1;
+        f.trying = fmt::format("path found, shortening click {} of {}", f.trimIndex + 1, f.path.size());
+        return true;
+    }
+
+    // every trial replays from the start, so the saved macro is a real full run
+    void replayFromStart(PlayLayer* pl) {
+        auto& f = Bot::get().finder;
+        f.points.clear();
+        f.useFast = false;
+        f.changed = 0;
+        finderRestart(pl);
+    }
+
+    // a full run reached the end: keep shortening, or finish
+    void finderFinished(PlayLayer* pl) {
+        auto& bot = Bot::get();
+        auto& f = bot.finder;
+        if (!f.shortClicks) return bot.endFinder("Path found");
+        if (!f.trimming) {
+            f.trimming = true;
+            f.verifying = false;
+            f.trimIndex = 0;
+        }
+        else if (f.trial) f.trimIndex++; // survived: keep it short
+        f.trial = shortenNext(f);
+        if (!f.trial) return bot.endFinder("Path found");
+        replayFromStart(pl);
+    }
+
     // called when an attempt dies after `death` steps
     void finderDied(PlayLayer* pl, int death) {
         static constexpr int HOLDS[] = { 3, 16, 32, 60, 110, 200 };
@@ -246,6 +282,13 @@ namespace {
             f.changed = std::min(f.changed, f.path.back().start);
             f.path.pop_back();
         };
+
+        if (f.trimming) {
+            if (!f.trial) return bot.endFinder("Could not replay the path");
+            f.path[f.trimIndex++].hold = f.trimOld; // that one has to be held
+            f.trial = shortenNext(f);
+            return replayFromStart(pl); // if none are left, one clean run records it
+        }
 
         if (f.verifying) {
             // resuming was not exact on this level: keep the presses before this
@@ -269,16 +312,27 @@ namespace {
             int earliest = f.path.empty() ? 1 : f.path.back().start + f.path.back().hold + 1;
             int coarse = f.reach / f.interval;
             while (true) {
-                // first: click at the moment an orb was reached, tap or hold
-                int orbOptions = static_cast<int>(node.orbs.size()) * 2;
+                // orbs first: buffer the click (already held on contact), then click
+                // 1 tick after contact, 2 ticks after, and so on. Taps, then long holds.
+                constexpr int DELAYS = 24, PER_HOLD = DELAYS + 1, PER_ORB = PER_HOLD * 2;
+                constexpr int BUFFER = 8;
+                int orbOptions = static_cast<int>(node.orbs.size()) * PER_ORB;
                 if (node.next < orbOptions) {
                     int choice = node.next++;
-                    int start = node.orbs[node.orbs.size() - 1 - choice / 2]; // nearest first
+                    int touch = node.orbs[node.orbs.size() - 1 - choice / PER_ORB]; // nearest first
+                    int which = choice % PER_HOLD;
+                    int length = (choice % PER_ORB) < PER_HOLD ? 3 : 60;
+                    int start = which == 0 ? std::max(earliest, touch - BUFFER) : touch + which - 1;
+                    if (which == 0) {
+                        if (start >= touch) continue; // no room to buffer
+                        length += touch - start;
+                    }
                     if (start < earliest || start >= node.death) continue;
-                    Finder::Press press { start, choice % 2 ? 40 : 3 };
+                    Finder::Press press { start, length };
                     f.path.push_back(press);
                     f.changed = std::min(f.changed, press.start);
-                    f.trying = fmt::format("click on an orb, hold {}", press.hold);
+                    f.trying = which == 0 ? fmt::format("buffering an orb, hold {}", length)
+                        : fmt::format("orb click {} ticks after contact, hold {}", which, length);
                     return finderRestart(pl);
                 }
                 int option = node.next - orbOptions;
@@ -607,7 +661,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                     }
                 }
                 if (percent >= 100.f) {
-                    if (!f.resumed) bot.endFinder("Path found");
+                    if (!f.resumed) finderFinished(pl);
                     else {
                         f.verifying = true;
                         f.trying = "checking the path from the start";

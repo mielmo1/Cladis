@@ -34,6 +34,10 @@ struct Finder {
     struct Point { int step; State state; };
 
     bool fast = true;           // resume from saved points (saved setting)
+    bool shortClicks = true;    // after finding a path, cut holds that are not needed
+    bool trimming = false, trial = false;
+    int trimIndex = 0, trimOld = 0;
+    bool levelView = true;      // show the level while searching, not the simple map
     int budget = 30;            // ms of searching between drawn frames
     bool useFast = true;        // cleared for a run if a resumed path fails the check
     bool resumed = false, verifying = false;
