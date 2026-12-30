@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <chrono>
 #include <climits>
+#include <deque>
+#include <Geode/binding/LevelSettingsObject.hpp>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -18,6 +20,8 @@ using namespace geode::prelude;
 static PlayerFix capture(PlayerObject* p);
 
 namespace {
+    struct Follow { float x; bool down; bool p1; }; // waiting for the back player to get there
+    std::deque<Follow> g_follow;
     int g_tick = -1;                  // tick being processed, -1 outside processCommands
     bool g_physical[4][2] = {};       // what the player is really holding
     bool g_resync = false;            // fix up held buttons after a respawn
@@ -29,6 +33,8 @@ namespace {
     std::unordered_set<GameObject*> g_usedOrbs[2]; // one auto click per orb per attempt
     bool g_padClick[2] = {};          // a blue pad was just hit
     bool g_restoring = false;         // a backstep is loading a state
+    int g_lead = 0, g_bestDeath = 0;  // which tap timing flip on death tries next
+    bool g_autoTap = false;
     int g_flipAt = -1;                // tick at which to flip, -1 = nothing pending
     int g_releaseAt = -1;
     bool g_flipWho[2] = {};
@@ -162,6 +168,7 @@ void Bot::endFinder(std::string const& why) {
     finder.nodes.clear();
     finder.path.clear();
     finder.points.clear();
+    if (g_sent[0]) send(false, 1, true); // do not leave jump held after stopping
     mode = Mode::Idle;
     // only a finished run is worth keeping in the saved macros
     bool found = why == "Path found" && saveNew();
@@ -220,10 +227,20 @@ namespace {
         while (true) {
             auto& node = f.nodes.back();
             int earliest = f.path.empty() ? 1 : f.path.back().start + f.path.back().hold + 1;
+            int coarse = f.reach / f.interval;
             while (true) {
                 int option = node.next;
-                int back = f.interval * (1 + option / 6);
-                if (back > f.reach || node.death - back < earliest) break;
+                int slot = option / 6;
+                bool fine = slot >= coarse;
+                if (fine && f.interval == 1) break;
+                // the fine pass covers the ticks between the coarse ones
+                int n = slot - coarse;
+                int back = fine ? n + n / (f.interval - 1) + 1 : f.interval * (slot + 1);
+                if (back > f.reach || node.death - back < earliest) {
+                    if (fine) break;
+                    node.next = coarse * 6;
+                    continue;
+                }
                 node.next++;
                 Finder::Press press { node.death - back, HOLDS[option % 6] };
                 f.path.push_back(press);
@@ -336,6 +353,20 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             g_physical[button][isPlayer1 ? 0 : 1] = down;
             if (bot.mode == Mode::Play) return; // manual input would desync the macro
         }
+        // Follow: either control drives both players, the back one when it arrives
+        if (manual && button == 1 && bot.follow && m_levelSettings && m_levelSettings->m_twoPlayerMode
+                && m_gameState.m_isDualMode && m_player1 && m_player2) {
+            float dir = m_player1->m_isGoingLeft ? -1.f : 1.f;
+            float gap = (m_player2->getPositionX() - m_player1->getPositionX()) * dir;
+            bool frontIsP1 = gap <= 0;
+            auto front = frontIsP1 ? m_player1 : m_player2;
+            g_physical[button][isPlayer1 ? 0 : 1] = false; // the bot does the pressing
+            bot.assisted = true;
+            bot.send(down, 1, frontIsP1);
+            if (std::abs(gap) < 1.f) bot.send(down, 1, !frontIsP1); // side by side
+            else g_follow.push_back({ front->getPositionX(), down, !frontIsP1 });
+            return;
+        }
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
         if (bot.mode == Mode::Record && !(m_player1 && m_player1->m_isDead)) {
             int tick = g_tick >= 0 ? g_tick : currentTick(this);
@@ -375,6 +406,15 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
 
         if (bot.finder.active) g_resync = false;
 
+        while (alive && !g_follow.empty()) {
+            auto next = g_follow.front();
+            auto back = next.p1 ? m_player1 : m_player2;
+            if (!m_gameState.m_isDualMode || !back) { g_follow.clear(); break; }
+            if ((back->getPositionX() - next.x) * (back->m_isGoingLeft ? -1.f : 1.f) < 0) break;
+            g_follow.pop_front();
+            bot.send(next.down, 1, next.p1);
+        }
+
         if (alive && g_resync && bot.mode != Mode::Play) {
             if (bot.mode == Mode::Record) {
                 // make the recording agree with what is really held
@@ -387,7 +427,17 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             }
             if (bot.flipOnDeath && (g_died[0] || g_died[1])) {
                 for (int p = 0; p < 2; p++) g_flipWho[p] = g_died[p] || bot.flipBoth;
-                g_flipAt = bot.flipBefore > 0 ? std::max(g_tick, g_deathTick - bot.flipBefore) : g_tick;
+                int lead = bot.flipBefore;
+                g_autoTap = lead == 0 && m_player1 && !m_player1->m_isDart && !m_player1->m_isShip;
+                if (g_autoTap) {
+                    static constexpr int LEADS[] = { 30, 60, 12, 90, 18, 45, 120, 6 };
+                    if (g_deathTick > g_bestDeath + 24 || g_deathTick + 480 < g_bestDeath) {
+                        g_bestDeath = g_deathTick; // got further (or somewhere new): start over
+                        g_lead = 0;
+                    }
+                    lead = LEADS[g_lead++ % 8];
+                }
+                g_flipAt = lead > 0 ? std::max(g_tick, g_deathTick - lead) : g_tick;
             }
             g_resync = false;
             g_died[0] = g_died[1] = false;
@@ -400,6 +450,14 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                 if (bot.flipSwift) {
                     bot.send(true, 1, p == 0);
                     bot.send(false, 1, p == 0);
+                    continue;
+                }
+                if (g_autoTap) {
+                    auto player = p == 0 ? m_player1 : m_player2;
+                    if (g_sent[p]) bot.send(false, 1, p == 0);
+                    bot.send(true, 1, p == 0);
+                    int length = bot.flipLength > 0 ? bot.flipLength : (player && player->m_isRobot ? 40 : 3);
+                    g_releaseAt = g_tick + length;
                     continue;
                 }
                 // alternate: one attempt flips the button, the next leaves it alone
@@ -567,6 +625,7 @@ class $modify(BotPlayLayer, PlayLayer) {
         }
         g_resync = true;
         g_sent[0] = g_sent[1] = false;
+        g_follow.clear();
         if (!g_restoring && !bot.finder.active) {
             // moments after the respawn point no longer match the recording
             while (!bot.history.empty() && bot.history.back().tick > (unsigned int)tick) bot.history.pop_back();
@@ -683,7 +742,7 @@ class $modify(BotPlayerObject, PlayerObject) {
 class $modify(BotScheduler, CCScheduler) {
     void update(float dt) {
         auto& bot = Bot::get();
-        if (bot.speedhack && PlayLayer::get()) {
+        if (bot.speedhack && PlayLayer::get() && !PlayLayer::get()->m_isPaused) {
             bot.assisted = true;
             dt *= bot.speed;
         }

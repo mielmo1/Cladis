@@ -178,7 +178,7 @@ namespace {
         sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
         sync("accent", b.accent, save); sync("buttons", b.buttons, save);
         sync("finder-backstep", f.backstep, save); sync("finder-precision", f.interval, save);
-        sync("finder-fast", f.fast, save); sync("finder-budget", f.budget, save);
+        sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-budget-2", f.budget, save);
     }
 
     ccColor4F toFloat(ccColor4B c, float alpha) {
@@ -257,16 +257,32 @@ $on_mod(Loaded) {
 
 // ---------- button layout and keys ----------
 namespace {
-    constexpr int ACTIONS = 18;
-    constexpr char const* ACTIONS_NAMES[ACTIONS] = {
+    // one press of - or +: steps of 0.1, getting finer below 0.1, down to 0.0001
+    float nextSpeed(float speed, int direction) {
+        double unit = std::pow(10.0, std::floor(std::log10(speed * (direction > 0 ? 1.001 : 0.999))));
+        double value = speed + direction * std::clamp(unit, 0.0001, 0.1);
+        return static_cast<float>(std::clamp(std::round(value * 10000.0) / 10000.0, 0.0001, 10.0));
+    }
+    constexpr int ACTIONS = 10;
+    constexpr int KEY_ACTIONS = 29;
+    constexpr char const* ACTIONS_NAMES[KEY_ACTIONS] = {
         "REC", "PLAY", "STOP", "FLIP", "PATH", "MENU", "STEP", "NEXT", "BACK", "HOLD",
-        "NOCLIP", "AUTOCLICK", "SPEEDHACK", "STRAIGHT FLY", "KEEP GRAVITY",
-        "AUTO SWIFT", "HITBOXES", "HITBOX TRAIL" };
+        "SPEEDHACK", "SPEED UP", "SPEED DOWN", "NOCLIP", "AUTOCLICK", "STRAIGHT FLY", "AUTO SWIFT",
+        "HITBOXES", "TRAIL", "TRAJECTORY", "FRAME FIXES", "GRAVITY", "NO DEATH FX",
+        "BLUE ORB", "BLACK ORB", "PINK DASH", "EASY UFO", "BLUE PAD", "FOLLOW" };
     int g_waiting = -1;         // button waiting for a key after a right click
 
     std::string savedName(char const* what, int i) { return fmt::format("{}-{}", what, i); }
     std::string boundKey(int i) { return Mod::get()->getSavedValue<std::string>(savedName("bind", i), ""); }
     void setBoundKey(int i, std::string const& key) { Mod::get()->setSavedValue<std::string>(savedName("bind", i), key); }
+
+    // 0-6 use the old bit mask, 7-9 belong to frame advance, the rest are opt-in
+    bool sideOn(int i) {
+        auto& bot = Bot::get();
+        if (i < 7) return (bot.buttons & (1 << i)) && (bot.rightButtons || (i != 5 && i != 6));
+        if (i < ACTIONS) return true;
+        return Mod::get()->getSavedValue<bool>(fmt::format("side-{}", i), false);
+    }
 
     // where a button goes if the player has not dragged it anywhere
     CCPoint defaultSpot(int i) {
@@ -275,6 +291,11 @@ namespace {
         float left = bot.buttonEdge, right = size.width - bot.buttonEdge;
         float mid = size.height / 2 + bot.buttonHeight;
         float gap = 26.f * bot.buttonSize / 100.f;
+        if (i >= ACTIONS) { // extra buttons fill columns from the left, inwards
+            int before = 0;
+            for (int other = ACTIONS; other < i; other++) if (sideOn(other)) before++;
+            return { left + gap * 1.8f * (1 + before / 6), mid + gap * 2 - gap * (before % 6) };
+        }
         if (i == 7) return { right, mid - gap };
         if (i == 9) return { right, mid - gap * 2 };
         if (i == 8) return { right, mid - gap * 3 };
@@ -296,7 +317,7 @@ namespace {
     float buttonScale(int i) { return Bot::get().buttonSize / 100.f * ownSize(i) / 100.f; }
 
     void resetPlacement() {
-        for (int i = 0; i < ACTIONS; i++) {
+        for (int i = 0; i < KEY_ACTIONS; i++) {
             Mod::get()->setSavedValue<double>(savedName("pos-x", i), -1.0);
             Mod::get()->setSavedValue<double>(savedName("pos-y", i), -1.0);
             Mod::get()->setSavedValue<int>(savedName("scale", i), 100);
@@ -306,7 +327,7 @@ namespace {
     int actionAt(CCMenu* menu, CCPoint const& world) {
         if (!menu) return -1;
         auto local = menu->convertToNodeSpace(world);
-        for (int i = 0; i < ACTIONS; i++) {
+        for (int i = 0; i < KEY_ACTIONS; i++) {
             auto node = menu->getChildByID(savedName("action", i));
             if (node && node->boundingBox().containsPoint(local)) return i;
         }
@@ -316,7 +337,7 @@ namespace {
 
 // drag the side buttons anywhere; tap one and use - / + to resize it
 class LayoutEditor : public geode::Popup {
-    CCNode* m_items[ACTIONS] = {};
+    CCNode* m_items[KEY_ACTIONS] = {};
     CCNode* m_holder = nullptr;
     int m_selected = -1;
     bool m_dragging = false;
@@ -356,12 +377,10 @@ class LayoutEditor : public geode::Popup {
     }
 
     void repaint() {
-        auto& bot = Bot::get();
         m_holder->removeAllChildren();
-        for (int i = 0; i < ACTIONS; i++) {
+        for (int i = 0; i < KEY_ACTIONS; i++) {
             m_items[i] = nullptr;
-            if (i < 7 && !(bot.buttons & (1 << i))) continue;
-            if ((i == 5 || i == 6) && !bot.rightButtons) continue;
+            if (!sideOn(i)) continue;
             float scale = buttonScale(i);
             auto node = box(40 * scale, 22 * scale, i == m_selected ? accent() : idle());
             auto name = label(ACTIONS_NAMES[i], 20 * scale, 11 * scale + 1, .36f);
@@ -375,7 +394,7 @@ class LayoutEditor : public geode::Popup {
 
     bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
         auto point = m_mainLayer->convertToNodeSpace(touch->getLocation());
-        for (int i = 0; i < ACTIONS; i++) {
+        for (int i = 0; i < KEY_ACTIONS; i++) {
             if (!m_items[i] || !m_items[i]->boundingBox().containsPoint(point)) continue;
             m_selected = i;
             m_dragging = true;
@@ -432,11 +451,14 @@ class BotMenu : public geode::Popup {
     std::string m_selected, m_rename;
     std::string m_typed, m_query;   // tool search box
     std::string m_macroTyped, m_macroQuery; // macro search box
+    int m_keyPage = 0;
+    int m_findPage = 0, m_mobilePage = 0;
+    std::string m_find, m_findTyped;     // menu wide search
 
     bool init() {
-        if (!Popup::init(440.f, 280.f, "square02b_001.png")) return false;
+        if (!Popup::init(440.f, 310.f, "square02b_001.png")) return false;
         m_bgSprite->setOpacity(248);
-        m_mainLayer->addChild(label("S I D E B O T", 220, 265, .45f), 1);
+        m_mainLayer->addChild(label("S I D E B O T", 110, 292, .45f), 1);
         this->rebuild();
         return true;
     }
@@ -492,6 +514,34 @@ class BotMenu : public geode::Popup {
         add("-", false, 315, y, 26, std::move(less));
         text(value, 355, y);
         add("+", false, 395, y, 26, std::move(more));
+    }
+
+    // - and + around a box you can type the speed into
+    void speedRow(float y) {
+        auto& bot = Bot::get();
+        auto row = box(308, 25, panel());
+        row->setPosition({ 271, y });
+        m_page->addChild(row);
+        text("Speed", 200, y);
+        add("-", false, 315, y, 26, [&bot] { bot.speed = nextSpeed(bot.speed, -1); });
+        add("+", false, 395, y, 26, [&bot] { bot.speed = nextSpeed(bot.speed, 1); });
+
+        auto input = TextInput::create(84.f, "0.5");
+        input->setCommonFilter(CommonFilter::Float);
+        input->setMaxCharCount(8);
+        input->setString(fmt::format("{:g}", bot.speed));
+        input->setCallback([&bot](std::string const& typed) {
+            // half typed values such as "0." are ignored until they are in range
+            auto parsed = geode::utils::numFromString<float>(typed);
+            if (!parsed) return;
+            float value = parsed.unwrap();
+            if (value < 0.0001f || value > 10.f) return;
+            bot.speed = value;
+            Mod::get()->setSavedValue<double>("speed", value);
+        });
+        input->setScale(.6f);
+        input->setPosition({ 355, y });
+        m_page->addChild(input);
     }
 
     // number with small and big steps
@@ -685,6 +735,76 @@ class BotMenu : public geode::Popup {
         pager(m_editPage, pages, 36);
     }
 
+    // every setting and the page it lives on
+    void searchPage() {
+        struct Item { char const* name; int page; };
+        static constexpr Item ITEMS[] = {
+            { "Record", 0 }, { "Play", 0 }, { "Frame Fixes", 0 }, { "Maintain Gravity", 0 },
+            { "Frame Advance", 0 }, { "Follow (2 Player)", 0 }, { "Speedhack", 0 },
+            { "Macros", 1 }, { "Pathfinder", 7 }, { "Fast Restart", 7 }, { "Search time", 7 },
+            { "Backstep", 7 }, { "Precision", 7 }, { "Noclip", 2 }, { "Autoclicker", 2 },
+            { "Straight Fly", 2 }, { "Auto Swift", 2 }, { "Extra Clicks", 2 }, { "Flip on Death", 2 },
+            { "Show Hitboxes", 2 }, { "Hitbox Trail", 2 }, { "Show Trajectory", 2 },
+            { "No Death Effect", 2 }, { "Orbs", 2 }, { "Theme", 3 }, { "Button size", 4 },
+            { "Visuals", 5 }, { "Mobile Keys", 9 }, { "Move Buttons", 9 },
+#ifdef GEODE_IS_DESKTOP
+            { "Keybinds", 6 },
+#endif
+        };
+        auto lower = [](std::string s) {
+            for (auto& c : s) c = std::tolower(static_cast<unsigned char>(c));
+            return s;
+        };
+        std::vector<Item> found;
+        for (auto const& item : ITEMS) {
+            if (lower(item.name).find(lower(m_find)) != std::string::npos) found.push_back(item);
+        }
+        constexpr int PER_PAGE = 6;
+        int pages = std::max(1, ((int)found.size() + PER_PAGE - 1) / PER_PAGE);
+        m_findPage = std::clamp(m_findPage, 0, pages - 1);
+        for (int i = 0; i < PER_PAGE && m_findPage * PER_PAGE + i < (int)found.size(); i++) {
+            auto item = found[m_findPage * PER_PAGE + i];
+            add(item.name, false, 271, 232.f - i * 30.f, 290, [this, item] {
+                std::string name = item.name;
+                m_tab = item.page;
+                m_utilPage = 0;
+                m_orbs = name == "Orbs";
+                m_typed = m_query = item.page == 2 && !m_orbs ? name : std::string();
+                if (item.page == 1) m_view = 0;
+            });
+        }
+        if (found.empty()) text("Nothing matches that", 271, 140, .3f);
+        pager(m_findPage, pages, 34);
+    }
+
+    // choose which actions get an on screen button
+    void mobilePage() {
+        auto& bot = Bot::get();
+        int pages = (KEY_ACTIONS + 9) / 10;
+        m_mobilePage = std::clamp(m_mobilePage, 0, pages - 1);
+        for (int i = m_mobilePage * 10; i < KEY_ACTIONS && i < m_mobilePage * 10 + 10; i++) {
+            int slot = i - m_mobilePage * 10;
+            bool framed = i >= 7 && i < ACTIONS; // shown whenever frame advance is on
+            auto title = std::string(ACTIONS_NAMES[i]) + (framed ? " (frame adv.)" : "");
+            add(title.c_str(), !framed && sideOn(i), slot % 2 ? 350.f : 192.f, 232.f - (slot / 2) * 30.f, 150,
+                [&bot, i] {
+                    if (i >= 7 && i < ACTIONS) return;
+                    bool on = !sideOn(i);
+                    if (on) bot.showOverlay = true;
+                    if (i < 7) {
+                        if (on) {
+                            bot.buttons |= (1 << i);
+                            if (i == 5 || i == 6) bot.rightButtons = true;
+                        }
+                        else bot.buttons &= ~(1 << i);
+                    }
+                    else Mod::get()->setSavedValue<bool>(fmt::format("side-{}", i), on);
+                });
+        }
+        add("Move Buttons", false, 271, 68, 160, [] { LayoutEditor::create()->show(); });
+        pager(m_mobilePage, pages, 34);
+    }
+
     // one list of every tool, split into pages; settings follow their switch
     void utilsTab() {
         auto& bot = Bot::get();
@@ -692,19 +812,22 @@ class BotMenu : public geode::Popup {
         auto mark = [&bot] { if (bot.toolsActive()) bot.assisted = true; };
         auto ticks = [](int t) { return fmt::format("{}t {}ms", t, t * 1000 / 240); };
         std::vector<geode::Function<void(float)>> rows;
+        bool finderPage = m_tab == 7;
 
-        // search box; the button applies it so typing is not interrupted
-        auto input = TextInput::create(230.f, "Search tools");
-        input->setString(m_typed);
-        input->setCallback([this](std::string const& s) { m_typed = s; });
-        input->setScale(.8f);
-        input->setPosition({ 207, 230 });
-        m_page->addChild(input);
-        add("Search", false, 351, 230, 60, [this] { m_query = m_typed; m_utilPage = 0; });
-        add("X", false, 405, 230, 28, [this] { m_typed.clear(); m_query.clear(); m_utilPage = 0; });
+        if (!finderPage) {
+            // search box; the button applies it so typing is not interrupted
+            auto input = TextInput::create(230.f, "Search tools");
+            input->setString(m_typed);
+            input->setCallback([this](std::string const& s) { m_typed = s; });
+            input->setScale(.8f);
+            input->setPosition({ 207, 230 });
+            m_page->addChild(input);
+            add("Search", false, 351, 230, 60, [this] { m_query = m_typed; m_utilPage = 0; });
+            add("X", false, 405, 230, 28, [this] { m_typed.clear(); m_query.clear(); m_utilPage = 0; });
 
-        add("Tools", !m_orbs, 196, 201, 140, [this] { m_orbs = false; m_utilPage = 0; });
-        add("Orbs", m_orbs, 346, 201, 140, [this] { m_orbs = true; m_utilPage = 0; });
+            add("Tools", !m_orbs, 196, 201, 140, [this] { m_orbs = false; m_utilPage = 0; });
+            add("Orbs", m_orbs, 346, 201, 140, [this] { m_orbs = true; m_utilPage = 0; });
+        }
 
         auto lower = [](std::string text) {
             for (auto& c : text) c = std::tolower(static_cast<unsigned char>(c));
@@ -713,6 +836,12 @@ class BotMenu : public geode::Popup {
         auto query = lower(m_query);
         bool orbRows = false;       // which sub-category is being added
         auto push = [&](char const* module, geode::Function<void(float)> row) {
+            bool isFinder = std::string_view(module) == "Pathfinder";
+            if (finderPage) {
+                if (isFinder) rows.push_back(std::move(row));
+                return;
+            }
+            if (isFinder) return;
             // a search looks through both sub-categories
             if (query.empty() && m_orbs != orbRows) return;
             if (lower(module).find(query) != std::string::npos) rows.push_back(std::move(row));
@@ -735,9 +864,9 @@ class BotMenu : public geode::Popup {
             toggle("Fast Restart", f.fast, 2, y, [&f] { f.fast = !f.fast; });
         });
         push("Pathfinder", [this, &f](float y) {
-            stepper("Search time", f.budget, 30, 1000, 100, y, fmt::format("{}ms", f.budget));
+            stepper("Search time", f.budget, 30, 250, 50, y, fmt::format("{}ms", f.budget));
         });
-        if (f.active) {
+        {
             push("Pathfinder", [this, &f](float y) {
                 stepper("Backstep", f.backstep, 24, 960, 24, y, fmt::format("{}t", f.backstep));
             });
@@ -745,7 +874,7 @@ class BotMenu : public geode::Popup {
                 stepper("Precision", f.interval, 1, 24, 2, y, fmt::format("{}t", f.interval));
             });
         }
-        else {
+        if (!f.active) {
             push("Noclip", [this, &bot](float y) {
                 toggle("Noclip", bot.noclip, 2, y, [&bot] { bot.noclip = !bot.noclip; });
             });
@@ -833,9 +962,10 @@ class BotMenu : public geode::Popup {
         int pages = std::max(1, ((int)rows.size() + PER_PAGE - 1) / PER_PAGE);
         m_utilPage = std::clamp(m_utilPage, 0, pages - 1);
         for (int i = 0; i < PER_PAGE && m_utilPage * PER_PAGE + i < (int)rows.size(); i++) {
-            rows[m_utilPage * PER_PAGE + i](170.f - i * 28.f);
+            rows[m_utilPage * PER_PAGE + i](finderPage ? 225.f - i * 32.f : 170.f - i * 28.f);
         }
         if (rows.empty()) text(query.empty() ? "Turn off Pathfinder to use these" : "No tool matches that", 271, 120, .3f);
+        if (finderPage) text("Classic levels only. Turn the switch off to stop.", 271, 52, .26f);
         pager(m_utilPage, pages, 28);
     }
 
@@ -856,8 +986,8 @@ class BotMenu : public geode::Popup {
         };
         m_bgSprite->setOpacity(bot.futuristic ? 0 : 248);
         if (bot.futuristic) {
-            auto frame = box(440, 280, { 12, 8, 30, 248 });
-            frame->setPosition({ 220, 140 });
+            auto frame = box(440, 310, { 12, 8, 30, 248 });
+            frame->setPosition({ 220, 155 });
             m_page->addChild(frame, -3);
 
             auto lines = canvas();
@@ -866,9 +996,9 @@ class BotMenu : public geode::Popup {
             for (float y = 20; y < 250; y += 20) lines->drawSegment({ 6, y }, { 434, y }, .3f, faint);
             auto bright = toFloat(accent(), 1.f);
             for (float x : { 5.f, 435.f }) {
-                for (float y : { 5.f, 275.f }) {
+                for (float y : { 5.f, 305.f }) {
                     lines->drawSegment({ x, y }, { x + (x < 220 ? 22.f : -22.f), y }, 1.f, bright);
-                    lines->drawSegment({ x, y }, { x, y + (y < 140 ? 22.f : -22.f) }, 1.f, bright);
+                    lines->drawSegment({ x, y }, { x, y + (y < 155 ? 22.f : -22.f) }, 1.f, bright);
                 }
             }
             m_page->addChild(lines, -2);
@@ -884,17 +1014,54 @@ class BotMenu : public geode::Popup {
         bar(58, 130, 100, 240, panel());
         bar(220, 252, 424, 2, accent());
 
-        char const* tabs[] = { "Main", "Macros", "Tools", "Style", "Buttons", "Visuals", "Keys" };
+        // entry name, page it opens, one line on what it is for
+        struct Entry { char const* name; int page; char const* about; };
+        static constexpr Entry ENTRIES[] = {
+            { "Home", 0, "Record, play and practise" },
+            { "Macros", 1, "Save, load and edit your runs" },
+            { "Pathfinder", 7, "Let the bot find a way through" },
+            { "Tools", 2, "Noclip, autoclicker, flying and more" },
+            { "Look", 3, "" },
+            { "Mobile Keys", 9, "Tap to add or remove a side button" },
+            { "Keys", 6, "Give any action its own key" },
+        };
 #ifdef GEODE_IS_DESKTOP
-        int tabCount = 7;
+        int entryCount = 7;
 #else
-        int tabCount = 6;
+        int entryCount = 6;
 #endif
-        for (int i = 0; i < tabCount; i++) {
-            auto tab = button(tabs[i], m_tab == i, 88, 25, 255, wrap([this, i] { m_tab = i; g_waiting = -1; }));
-            tab->setPosition({ 58.f, 231.f - i * 28.f });
+        bool look = m_tab >= 3 && m_tab <= 5;
+        auto open = [this](int page) { m_tab = page; m_utilPage = 0; m_typed.clear(); m_query.clear(); g_waiting = -1; };
+        for (int i = 0; i < entryCount; i++) {
+            auto const& entry = ENTRIES[i];
+            bool active = entry.page == m_tab || (look && entry.page == 3);
+            int page = entry.page;
+            auto tab = button(entry.name, active, 88, 28, 255, wrap([open, page] { open(page); }));
+            tab->setPosition({ 58.f, 229.f - i * 31.f });
             m_menu->addChild(tab);
+            if (active && !look) text(entry.about, 271, 267, .28f);
         }
+        if (look) {
+            char const* names[] = { "Theme", "Buttons", "Visuals" };
+            for (int i = 0; i < 3; i++) {
+                add(names[i], m_tab == 3 + i, 171.f + i * 100.f, 267, 94, [open, i] { open(3 + i); });
+            }
+        }
+        bar(271, 8, 320, 13, panel());
+
+        auto find = TextInput::create(200.f, "Search everything");
+        find->setString(m_findTyped);
+        find->setCallback([this](std::string const& s) { m_findTyped = s; });
+        find->setScale(.75f);
+        find->setPosition({ 290, 292 });
+        m_page->addChild(find);
+        add("Search", false, 398, 292, 56, [this] {
+            if (m_findTyped.empty()) return;
+            m_find = m_findTyped;
+            m_findPage = 0;
+            m_tab = 8;
+        });
+        if (m_tab == 8) text("Search results. Tap one to open it", 271, 267, .28f);
 
         if (m_tab == 0) {
             float y = 234;
@@ -914,11 +1081,10 @@ class BotMenu : public geode::Popup {
             if (bot.stepper) {
                 stepper("Step size", bot.stepSize, 1, 240, 10, row(), fmt::format("{}t", bot.stepSize));
             }
+            toggle("Follow (2 Player)", bot.follow, 2, row(), [&bot] { bot.follow = !bot.follow; });
             toggle("Speedhack", bot.speedhack, 2, row(), [&bot] { bot.speedhack = !bot.speedhack; });
             if (bot.speedhack) {
-                number("Speed", fmt::format("{:.1f}x", bot.speed), row(),
-                    [&bot] { bot.speed = std::max(.1f, bot.speed - .1f); },
-                    [&bot] { bot.speed = std::min(10.f, bot.speed + .1f); });
+                speedRow(row());
             }
         }
         else if (m_tab == 1) {
@@ -926,7 +1092,7 @@ class BotMenu : public geode::Popup {
             else if (m_view == 2) macroEditor();
             else macroList();
         }
-        else if (m_tab == 2) {
+        else if (m_tab == 2 || m_tab == 7) {
             utilsTab();
         }
         else if (m_tab == 3) {
@@ -990,16 +1156,20 @@ class BotMenu : public geode::Popup {
             }
             toggle("No Death Effect", bot.noDeathEffect, 2, row(), [&bot] { bot.noDeathEffect = !bot.noDeathEffect; });
         }
+        else if (m_tab == 8) searchPage();
+        else if (m_tab == 9) mobilePage();
         else if (m_tab == 6) {
             text("Click an action, then press a key", 271, 236, .3f);
-            for (int i = 0; i < ACTIONS; i++) {
+            for (int i = m_keyPage * 10; i < KEY_ACTIONS && i < m_keyPage * 10 + 10; i++) {
+                int slot = i - m_keyPage * 10;
                 auto key = boundKey(i);
                 auto title = std::string(ACTIONS_NAMES[i]) + ": "
                     + (g_waiting == i ? "press a key" : key.empty() ? "none" : key);
-                add(title.c_str(), g_waiting == i, i % 2 ? 350.f : 192.f, 216.f - (i / 2) * 23.f, 150,
+                add(title.c_str(), g_waiting == i, slot % 2 ? 350.f : 192.f, 206.f - (slot / 2) * 29.f, 150,
                     [i] { g_waiting = i; });
             }
-            text("Esc or Backspace clears a key", 271, 34, .24f);
+            text("Esc or Backspace clears a key", 271, 60, .24f);
+            pager(m_keyPage, (KEY_ACTIONS + 9) / 10, 34);
         }
         text(fmt::format("{}  |  {}  |  {} inputs",
             bot.mode == Mode::Record ? "RECORDING" : bot.mode == Mode::Play ? "PLAYING" : "IDLE",
@@ -1029,6 +1199,8 @@ void openBotMenu() {
 }
 
 // ---------- in-level buttons and trajectory ----------
+namespace { void runAction(int action); }
+
 class BotOverlay : public CCNode {
     CCMenu* m_menu = nullptr;
     CCLabelBMFont* m_status = nullptr;
@@ -1245,6 +1417,13 @@ class BotOverlay : public CCNode {
             add(8, false, [&bot] { bot.backstep(); });
             add(9, m_holding, [this] { this->toggleHold(); });
         }
+        bool const lit[] = { bot.speedhack, false, false, bot.noclip, bot.autoclicker, bot.straightFly,
+            bot.autoSwift, bot.showHitboxes, bot.showTrail, bot.showPath, bot.frameFixes,
+            bot.maintainGravity, bot.noDeathEffect, bot.autoBlue, bot.autoBlack, bot.autoPinkDash,
+            bot.easyUfo, bot.autoBluePad, bot.follow };
+        for (int i = ACTIONS; i < KEY_ACTIONS; i++) {
+            if (sideOn(i)) add(i, lit[i - ACTIONS], [i] { runAction(i); });
+        }
     }
 
 public:
@@ -1299,6 +1478,19 @@ namespace {
 
     void runAction(int action) {
         auto& b = Bot::get();
+        // changing tools would upset a running search
+        if (b.finder.active && action != 2 && action != 4 && action != 5) return;
+        auto flip = [&b, action](bool& value) {
+            value = !value;
+            if (b.toolsActive()) b.assisted = true; // same rule as the menu
+            b.revision++;
+            notify(fmt::format("{} {}", ACTIONS_NAMES[action], value ? "on" : "off"));
+        };
+        auto pace = [&b](int direction) {
+            b.speed = nextSpeed(b.speed, direction);
+            Mod::get()->setSavedValue<double>("speed", b.speed);
+            notify(fmt::format("Speed {:g}x", b.speed));
+        };
         switch (action) {
             case 0: b.mode == Mode::Record ? b.stop() : b.startRecording(); break;
             case 1: b.mode == Mode::Play ? b.stop() : b.startPlaying(); break;
@@ -1310,14 +1502,25 @@ namespace {
             case 7: if (b.stepper) b.stepOnce = true; break;
             case 8: if (b.stepper) b.backstep(); break;
             case 9: if (b.stepper) { if (auto overlay = currentOverlay()) overlay->toggleHold(); } break;
-            case 10: b.noclip = !b.noclip; if (b.noclip) b.assisted = true; break;
-            case 11: b.autoclicker = !b.autoclicker; if (b.autoclicker) b.assisted = true; break;
-            case 12: b.speedhack = !b.speedhack; if (b.speedhack) b.assisted = true; break;
-            case 13: b.straightFly = !b.straightFly; if (b.straightFly) b.assisted = true; break;
-            case 14: b.maintainGravity = !b.maintainGravity; if (b.maintainGravity) b.assisted = true; break;
-            case 15: b.autoSwift = !b.autoSwift; if (b.autoSwift) b.assisted = true; break;
-            case 16: b.showHitboxes = !b.showHitboxes; if (b.showHitboxes && !b.hitboxOnDeath) b.assisted = true; break;
-            case 17: b.showTrail = !b.showTrail; if (b.showTrail) b.assisted = true; break;
+            case 10: flip(b.speedhack); break;
+            case 11: pace(1); break;
+            case 12: pace(-1); break;
+            case 13: flip(b.noclip); break;
+            case 14: flip(b.autoclicker); break;
+            case 15: flip(b.straightFly); break;
+            case 16: flip(b.autoSwift); break;
+            case 17: flip(b.showHitboxes); break;
+            case 18: flip(b.showTrail); break;
+            case 19: flip(b.showPath); break;
+            case 20: flip(b.frameFixes); break;
+            case 21: flip(b.maintainGravity); break;
+            case 22: flip(b.noDeathEffect); break;
+            case 23: flip(b.autoBlue); break;
+            case 24: flip(b.autoBlack); break;
+            case 25: flip(b.autoPinkDash); break;
+            case 26: flip(b.easyUfo); break;
+            case 27: flip(b.autoBluePad); break;
+            case 28: flip(b.follow); break;
         }
     }
 }
@@ -1357,7 +1560,7 @@ $execute {
                     }
                 }
                 auto key = pressed.toString();
-                for (int i = 0; i < ACTIONS; i++) if (boundKey(i) == key) setBoundKey(i, "");
+                for (int i = 0; i < KEY_ACTIONS; i++) if (boundKey(i) == key) setBoundKey(i, "");
                 setBoundKey(action, key);
                 notify(fmt::format("{} is now {}", ACTIONS_NAMES[action], key));
             }
@@ -1367,7 +1570,7 @@ $execute {
 
         if (menu || pl->m_isPaused || CCIMEDispatcher::sharedDispatcher()->hasDelegate()) return false;
         auto key = pressed.toString();
-        for (int i = 0; i < ACTIONS; i++) {
+        for (int i = 0; i < KEY_ACTIONS; i++) {
             if (boundKey(i) == key) { runAction(i); return true; }
         }
         return false;

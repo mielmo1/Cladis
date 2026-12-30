@@ -16,9 +16,8 @@ If the build fails, copy the red error text and send it back to me.
 Left buttons: REC, PLAY, STOP, FLIP, PATH. Right buttons (MENU, STEP) are off
 by default: turn them on in the Buttons tab. The pause menu has a BOT button.
 PC keys: C steps forward (hold to keep stepping), V toggles frame advance.
-To give an action its own key, use Menu > Keys, or right-click a visible button (in the level, or in the Buttons
-tab), then press the key. Esc clears it. The Keys tab also includes hotkeys for Noclip, Autoclicker,
-Speedhack, Straight Fly, Keep Gravity, Auto Swift, Hitboxes and Hitbox Trail. No other keys are set to begin with.
+To give a button its own key, use Menu > Keys, or right-click it (in the level, or in the Buttons
+tab), then press the key. Esc clears it. No other keys are set to begin with.
 On phones, use Buttons > Move Buttons to drag and resize the side buttons.
 
 To record: enter practice mode, press REC, place checkpoints, finish the level.
@@ -49,15 +48,13 @@ searches.
 - **Fast Restart (on):** resumes each attempt from a saved point instead of the
   start. A finished path is checked from the start; if it fails, the search carries
   on with full replays.
-- **Search time (100ms):** how long it searches between drawn frames. Higher is
+- **Search time (30ms):** how long it searches between drawn frames. Higher is
   a bit faster, but the screen and STOP button react more slowly.
 - **Backstep and Precision:** how far before a death it tries, and the gap between
-  the timings it tries.
+  the first timings it tries. If those fail, it tries every tick in between.
 
-The simulation still uses Geometry Dash's 240 Hz physics step. Raising this to 3000 TPS would not create
-3000 genuine physics frames per second; it would change the game's simulation assumptions and can make
-collisions/timing inaccurate. Use Precision = 1t and increase Search time for longer search bursts.
-Worst case doubles with every extra click, so hard sections can take hours or never finish. Classic levels only, not platformer. Its restarts do not count towards your
+Worst case doubles with every extra click, so hard sections can take hours or
+never finish. Classic levels only, not platformer. Its restarts do not count towards your
 level or profile attempts; the progress screen counts them as tries.
 
 In Eclipse, turn off noclip, autoclicker, bot and instant-respawn style options
@@ -68,3 +65,8 @@ while searching.
 ## Accuracy
 Keep Frame Fixes on. Record and play on the same level version, game version and
 tick rate, with Click Between Frames off. Macros are not xdBot-compatible.
+
+## Follow (2 Player)
+
+On the Main tab. When one player is ahead of the other, either control moves
+both: the front player at once, the back player when it reaches the same spot.

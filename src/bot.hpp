@@ -33,7 +33,7 @@ struct Finder {
     struct Point { int step; State state; };
 
     bool fast = true;           // resume from saved points (saved setting)
-    int budget = 100;           // ms of searching between drawn frames
+    int budget = 30;            // ms of searching between drawn frames
     bool useFast = true;        // cleared for a run if a resumed path fails the check
     bool resumed = false, verifying = false;
     int changed = 0;            // earliest step where the presses differ from last attempt
@@ -62,6 +62,7 @@ struct Bot {
     bool noclip = false;
     bool stepper = false;
     bool autoclicker = false;
+    bool follow = false;        // 2 player: the player behind repeats inputs at the same spot
     bool speedhack = false;
     bool flipSwift = false;     // respawn with a press + instant release
     bool flipBoth = false;      // click both players on respawn
