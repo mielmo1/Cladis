@@ -824,6 +824,23 @@ class BotMenu : public geode::Popup {
     }
 
     // one list of every tool, split into pages; settings follow their switch
+    void category(char const* name, bool active, float x, float y, float w, geode::Function<void()> fn) {
+        auto node = CCNode::create();
+        node->setContentSize({ w, 22 });
+        auto title = label(name, w / 2, 13, .34f);
+        title->limitLabelWidth(w - 4, .34f, .1f);
+        title->setColor(active ? ccColor3B { 255, 255, 255 } : ccColor3B { 140, 128, 165 });
+        node->addChild(title);
+        auto color = accent();
+        if (!active) color.a = 60;
+        auto line = box(w, active ? 3.f : 1.f, color);
+        line->setPosition({ w / 2, 1.5f });
+        node->addChild(line);
+        auto btn = clickable(node, wrap(std::move(fn)));
+        btn->setPosition({ x, y });
+        m_menu->addChild(btn);
+    }
+
     void utilsTab() {
         auto& bot = Bot::get();
         auto& f = bot.finder;
@@ -843,9 +860,10 @@ class BotMenu : public geode::Popup {
             add("Search", false, 351, 230, 60, [this] { m_query = m_typed; m_utilPage = 0; });
             add("X", false, 405, 230, 28, [this] { m_typed.clear(); m_query.clear(); m_utilPage = 0; });
 
-            add("General", !m_orbs, 196, 201, 140, [this] { m_orbs = false; m_utilPage = 0; });
-            add("Orbs", m_orbs, 346, 201, 140, [this] { m_orbs = true; m_utilPage = 0; });
         }
+        category("General", !finderPage && !m_orbs, 171, 201, 96, [this] { m_tab = 2; m_orbs = false; m_utilPage = 0; });
+        category("Orbs", !finderPage && m_orbs, 271, 201, 96, [this] { m_tab = 2; m_orbs = true; m_utilPage = 0; });
+        category("Pathfinder", finderPage, 371, 201, 96, [this] { m_tab = 7; m_utilPage = 0; });
 
         auto lower = [](std::string text) {
             for (auto& c : text) c = std::tolower(static_cast<unsigned char>(c));
@@ -979,14 +997,13 @@ class BotMenu : public geode::Popup {
         other("Show Trajectory", bot.showPath);
         other("No Death Effect", bot.noDeathEffect);
 
-        int const PER_PAGE = finderPage ? 6 : 5;
+        constexpr int PER_PAGE = 5;
         int pages = std::max(1, ((int)rows.size() + PER_PAGE - 1) / PER_PAGE);
         m_utilPage = std::clamp(m_utilPage, 0, pages - 1);
         for (int i = 0; i < PER_PAGE && m_utilPage * PER_PAGE + i < (int)rows.size(); i++) {
-            rows[m_utilPage * PER_PAGE + i](finderPage ? 225.f - i * 30.f : 170.f - i * 28.f);
+            rows[m_utilPage * PER_PAGE + i](170.f - i * 29.f);
         }
         if (rows.empty()) text(query.empty() ? "Turn off Pathfinder to use these" : "No tool matches that", 271, 120, .3f);
-        if (finderPage) text("Classic levels only. Turn the switch off to stop.", 271, 52, .26f);
         pager(m_utilPage, pages, 28);
     }
 
@@ -1039,23 +1056,23 @@ class BotMenu : public geode::Popup {
         struct Entry { char const* name; int page; char const* about; };
         static constexpr Entry ENTRIES[] = {
             { "Macros", 0, "" },
-            { "Pathfinder", 7, "Let the bot find a way through" },
             { "Utils", 2, "Noclip, autoclicker, flying and more" },
             { "Visuals", 5, "" },
             { "Mobile Keys", 9, "Tap to add or remove a side button" },
             { "Keys", 6, "Give any action its own key" },
         };
 #ifdef GEODE_IS_DESKTOP
-        int entryCount = 6;
-#else
         int entryCount = 5;
+#else
+        int entryCount = 4;
 #endif
         bool look = m_tab >= 3 && m_tab <= 5;
         auto open = [this](int page) { m_tab = page; m_view = 0; m_utilPage = 0; m_typed.clear(); m_query.clear(); g_waiting = -1; };
         for (int i = 0; i < entryCount; i++) {
             auto const& entry = ENTRIES[i];
             bool macros = m_tab <= 1;
-            bool active = entry.page == m_tab || (look && entry.page == 5) || (macros && entry.page == 0);
+            bool active = entry.page == m_tab || (look && entry.page == 5) || (macros && entry.page == 0)
+                || (m_tab == 7 && entry.page == 2);
             int page = entry.page;
             auto tab = button(entry.name, active, 88, 28, 255, wrap([open, page] { open(page); }));
             tab->setPosition({ 58.f, 229.f - i * 31.f });
@@ -1063,15 +1080,15 @@ class BotMenu : public geode::Popup {
             if (active && !look && !macros) text(entry.about, 271, 267, .28f);
         }
         if (m_tab <= 1) {
-            add("Record", m_tab == 0, 221.f, 265, 94, [open] { open(0); });
-            add("Saved", m_tab == 1, 321.f, 265, 94, [open] { open(1); });
+            category("Record", m_tab == 0, 221.f, 266, 100, [open] { open(0); });
+            category("Saved", m_tab == 1, 321.f, 266, 100, [open] { open(1); });
         }
         if (look) {
             char const* names[] = { "Effects", "Theme", "Buttons" };
             int const pages[] = { 5, 3, 4 };
             for (int i = 0; i < 3; i++) {
                 int page = pages[i];
-                add(names[i], m_tab == page, 171.f + i * 100.f, 265, 94, [open, page] { open(page); });
+                category(names[i], m_tab == page, 171.f + i * 100.f, 266, 100, [open, page] { open(page); });
             }
         }
         bar(271, 8, 320, 13, panel());
@@ -1091,8 +1108,8 @@ class BotMenu : public geode::Popup {
         if (m_tab == 8) text("Search results. Tap one to open it", 271, 267, .28f);
 
         if (m_tab == 0) {
-            float y = 234;
-            auto row = [&y] { float current = y; y -= 26; return current; };
+            float y = 235;
+            auto row = [&y] { float current = y; y -= 29; return current; };
             float top = row();
             if (bot.mode == Mode::Play) {
                 add("Re-record", false, 165, top, 96, [this, &bot] { bot.reRecord(); });
@@ -1485,8 +1502,10 @@ class BotOverlay : public CCNode {
         if (searching) {
             auto const& f = bot.finder;
             m_searchText->setString(fmt::format(
-                "PATHFINDING\n\nStage {}   Best {:.1f}%\nTry {}\n{}",
-                f.nodes.size() + 1, f.bestPercent, f.attempts, f.trying).c_str());
+                "PATHFINDING\n\nStage {}   Best {:.1f}%\nTry {}\n{}\nstep {}  tick {}  now {:.1f}%  {}  clicks {}",
+                f.nodes.size() + 1, f.bestPercent, f.attempts, f.trying, f.step,
+                static_cast<int>(pl->m_gameState.m_currentProgress), pl->getCurrentPercent(),
+                pl->m_player1 && pl->m_player1->m_isDead ? "dead" : "alive", f.path.size()).c_str());
             m_searchText->limitLabelWidth(CCDirector::get()->getWinSize().width - 40, .32f, .1f);
             this->drawSearchMap(pl);
         }
