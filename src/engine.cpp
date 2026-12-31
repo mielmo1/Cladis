@@ -22,6 +22,7 @@ static PlayerFix capture(PlayerObject* p);
 namespace {
     struct Follow { float x; bool down; bool p1; }; // waiting for the back player to get there
     std::deque<Follow> g_follow;
+    bool g_searchHit = false;         // the search touched a hazard this attempt
     int g_tick = -1;                  // tick being processed, -1 outside processCommands
     bool g_physical[4][2] = {};       // what the player is really holding
     bool g_resync = false;            // fix up held buttons after a respawn
@@ -171,6 +172,7 @@ void Bot::startFinder() {
     f.trail.clear();
     f.tried.clear();
     f.frontStep = 0;
+    g_searchHit = false;
     f.orbSteps.clear();
     f.touchingOrb = false;
     f.front = pl->m_player1 ? pl->m_player1->getPosition() : cocos2d::CCPoint { 0, 0 };
@@ -596,7 +598,8 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
             auto began = std::chrono::steady_clock::now();
             while (bot.finder.active) {
                 if (std::chrono::steady_clock::now() - began > std::chrono::milliseconds(bot.finder.budget)) break;
-                if (m_player1->m_isDead) {
+                if (g_searchHit || m_player1->m_isDead) {
+                    g_searchHit = false;
                     finderDied(pl, bot.finder.step);
                     continue;
                 }
@@ -606,6 +609,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                 bot.finder.bestPercent = std::max(bot.finder.bestPercent, percent);
                 auto& f = bot.finder;
                 if (!f.active) break;
+                if (g_searchHit) continue; // not progress: handled at the top of the loop
                 bool touching = m_player1->m_touchingRings && m_player1->m_touchingRings->count() > 0;
                 if (touching && !f.touchingOrb) f.orbSteps.push_back(f.step);
                 f.touchingOrb = touching;
@@ -736,6 +740,10 @@ class $modify(BotPlayLayer, PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         auto& bot = Bot::get();
         bool spike = object == m_anticheatSpike;
+        if (bot.finder.active && !spike) {
+            g_searchHit = true; // counts as this attempt's death; the search restarts it
+            return;
+        }
         if (bot.noclip && !spike) { bot.assisted = true; return; }
 
         bool wasDead = player && player->m_isDead;
