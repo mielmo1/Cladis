@@ -178,7 +178,7 @@ namespace {
         sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
         sync("accent", b.accent, save); sync("buttons", b.buttons, save);
         sync("finder-backstep", f.backstep, save); sync("finder-precision", f.interval, save);
-        sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-short-clicks", f.shortClicks, save); sync("finder-level-view", f.levelView, save); sync("finder-budget-2", f.budget, save);
+        sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-level-view", f.levelView, save); sync("finder-budget-2", f.budget, save);
     }
 
     ccColor4F toFloat(ccColor4B c, float alpha) {
@@ -741,7 +741,7 @@ class BotMenu : public geode::Popup {
         static constexpr Item ITEMS[] = {
             { "Record", 0 }, { "Play", 0 }, { "Frame Fixes", 0 }, { "Maintain Gravity", 0 },
             { "Frame Advance", 0 }, { "Follow (2 Player)", 0 }, { "Speedhack", 0 },
-            { "Macros", 1 }, { "Pathfinder", 7 }, { "Fast Restart", 7 }, { "Show Level", 7 }, { "Short Clicks", 7 }, { "Search time", 7 },
+            { "Macros", 1 }, { "Pathfinder", 7 }, { "Fast Restart", 7 }, { "Show Level", 7 }, { "Search time", 7 },
             { "Backstep", 7 }, { "Precision", 7 }, { "Noclip", 2 }, { "Autoclicker", 2 },
             { "Straight Fly", 2 }, { "Auto Swift", 2 }, { "Extra Clicks", 2 }, { "Flip on Death", 2 },
             { "Show Hitboxes", 2 }, { "Hitbox Trail", 2 }, { "Show Trajectory", 2 },
@@ -861,9 +861,6 @@ class BotMenu : public geode::Popup {
             toggle("Pathfinder", f.active, 2, y, [&bot] { bot.finder.active ? bot.stop() : bot.startFinder(); });
         });
         push("Pathfinder", [this, &f](float y) {
-            toggle("Short Clicks", f.shortClicks, 2, y, [&f] { f.shortClicks = !f.shortClicks; });
-        });
-        push("Pathfinder", [this, &f](float y) {
             toggle("Show Level", f.levelView, 2, y, [&f] { f.levelView = !f.levelView; });
         });
         push("Pathfinder", [this, &f](float y) {
@@ -964,11 +961,11 @@ class BotMenu : public geode::Popup {
         other("Show Trajectory", bot.showPath);
         other("No Death Effect", bot.noDeathEffect);
 
-        int const PER_PAGE = finderPage ? 7 : 5;
+        int const PER_PAGE = finderPage ? 6 : 5;
         int pages = std::max(1, ((int)rows.size() + PER_PAGE - 1) / PER_PAGE);
         m_utilPage = std::clamp(m_utilPage, 0, pages - 1);
         for (int i = 0; i < PER_PAGE && m_utilPage * PER_PAGE + i < (int)rows.size(); i++) {
-            rows[m_utilPage * PER_PAGE + i](finderPage ? 225.f - i * 26.f : 170.f - i * 28.f);
+            rows[m_utilPage * PER_PAGE + i](finderPage ? 225.f - i * 30.f : 170.f - i * 28.f);
         }
         if (rows.empty()) text(query.empty() ? "Turn off Pathfinder to use these" : "No tool matches that", 271, 120, .3f);
         if (finderPage) text("Classic levels only. Turn the switch off to stop.", 271, 52, .26f);

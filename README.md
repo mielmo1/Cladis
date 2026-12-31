@@ -70,3 +70,10 @@ tick rate, with Click Between Frames off. Macros are not xdBot-compatible.
 
 On the Main tab. When one player is ahead of the other, either control moves
 both: the front player at once, the back player when it reaches the same spot.
+
+## Click Between Frames / Steps
+
+Macros are stored per physics tick (240 a second). With the Click Between Frames
+mod installed, the bot turns on its Click on Steps option while recording,
+playing or pathfinding, then turns it off again. Set the game's own Click Between
+Steps option to off for macros. Sub-tick timing is not recorded.

@@ -171,7 +171,6 @@ void Bot::startFinder() {
     f.trail.clear();
     f.tried.clear();
     f.frontStep = 0;
-    f.trimming = f.trial = false;
     f.orbSteps.clear();
     f.touchingOrb = false;
     f.front = pl->m_player1 ? pl->m_player1->getPosition() : cocos2d::CCPoint { 0, 0 };
@@ -228,41 +227,6 @@ namespace {
         f.attempts++;
     }
 
-    // try the next held press as a 1 tick click; false when none are left
-    bool shortenNext(Finder& f) {
-        while (f.trimIndex < (int)f.path.size() && f.path[f.trimIndex].hold <= 1) f.trimIndex++;
-        if (f.trimIndex >= (int)f.path.size()) return false;
-        f.trimOld = f.path[f.trimIndex].hold;
-        f.path[f.trimIndex].hold = 1;
-        f.trying = fmt::format("path found, shortening click {} of {}", f.trimIndex + 1, f.path.size());
-        return true;
-    }
-
-    // every trial replays from the start, so the saved macro is a real full run
-    void replayFromStart(PlayLayer* pl) {
-        auto& f = Bot::get().finder;
-        f.points.clear();
-        f.useFast = false;
-        f.changed = 0;
-        finderRestart(pl);
-    }
-
-    // a full run reached the end: keep shortening, or finish
-    void finderFinished(PlayLayer* pl) {
-        auto& bot = Bot::get();
-        auto& f = bot.finder;
-        if (!f.shortClicks) return bot.endFinder("Path found");
-        if (!f.trimming) {
-            f.trimming = true;
-            f.verifying = false;
-            f.trimIndex = 0;
-        }
-        else if (f.trial) f.trimIndex++; // survived: keep it short
-        f.trial = shortenNext(f);
-        if (!f.trial) return bot.endFinder("Path found");
-        replayFromStart(pl);
-    }
-
     // called when an attempt dies after `death` steps
     void finderDied(PlayLayer* pl, int death) {
         static constexpr int HOLDS[] = { 3, 16, 32, 60, 110, 200 };
@@ -282,13 +246,6 @@ namespace {
             f.changed = std::min(f.changed, f.path.back().start);
             f.path.pop_back();
         };
-
-        if (f.trimming) {
-            if (!f.trial) return bot.endFinder("Could not replay the path");
-            f.path[f.trimIndex++].hold = f.trimOld; // that one has to be held
-            f.trial = shortenNext(f);
-            return replayFromStart(pl); // if none are left, one clean run records it
-        }
 
         if (f.verifying) {
             // resuming was not exact on this level: keep the presses before this
@@ -661,7 +618,7 @@ class $modify(BotGameLayer, GJBaseGameLayer) {
                     }
                 }
                 if (percent >= 100.f) {
-                    if (!f.resumed) finderFinished(pl);
+                    if (!f.resumed) bot.endFinder("Path found");
                     else {
                         f.verifying = true;
                         f.trying = "checking the path from the start";
@@ -849,6 +806,26 @@ class $modify(BotStats, GameStatsManager) {
     }
 };
 
+// Macros are stored per physics tick, so while the bot is working Click Between
+// Frames is switched to its Click on Steps mode, then put back afterwards.
+namespace {
+    void matchClickTiming(bool botBusy) {
+        auto cbf = Loader::get()->getLoadedMod("syzzi.click_between_frames");
+        if (!cbf) return;
+        bool changed = Mod::get()->getSavedValue<bool>("cbf-changed", false);
+        if (botBusy && !changed) {
+            if (cbf->getSettingValue<bool>("soft-toggle") || cbf->getSettingValue<bool>("click-on-steps")) return;
+            cbf->setSettingValue<bool>("click-on-steps", true);
+            Mod::get()->setSavedValue<bool>("cbf-changed", true); // survives a crash
+            notify("CBF set to Click on Steps for the bot");
+        }
+        else if (!botBusy && changed) {
+            cbf->setSettingValue<bool>("click-on-steps", false);
+            Mod::get()->setSavedValue<bool>("cbf-changed", false);
+        }
+    }
+}
+
 class $modify(BotPlayerObject, PlayerObject) {
     void playDeathEffect() {
         if (Bot::get().noDeathEffect || Bot::get().finder.active) return;
@@ -859,6 +836,7 @@ class $modify(BotPlayerObject, PlayerObject) {
 class $modify(BotScheduler, CCScheduler) {
     void update(float dt) {
         auto& bot = Bot::get();
+        matchClickTiming(PlayLayer::get() && (bot.mode != Mode::Idle || bot.finder.active));
         if (bot.speedhack && PlayLayer::get() && !PlayLayer::get()->m_isPaused) {
             bot.assisted = true;
             dt *= bot.speed;
