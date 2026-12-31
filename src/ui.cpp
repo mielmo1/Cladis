@@ -1317,7 +1317,8 @@ class BotOverlay : public CCNode {
                     CCPoint ring[32];
                     for (int i = 0; i < 32; i++) {
                         float angle = i * 6.2831853f / 32;
-                        ring[i] = { center.x + radius * std::cos(angle), center.y + radius * std::sin(angle) };
+                        ring[i].x = center.x + radius * std::cos(angle);
+                        ring[i].y = center.y + radius * std::sin(angle);
                     }
                     auto edge = ccc4f(1.f, .2f, .25f, 1.f);
                     m_map->drawPolygon(ring, 32, ccc4f(1.f, .2f, .25f, .25f), .5f, edge);
