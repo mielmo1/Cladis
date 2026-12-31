@@ -836,7 +836,7 @@ class $modify(BotPlayerObject, PlayerObject) {
 class $modify(BotScheduler, CCScheduler) {
     void update(float dt) {
         auto& bot = Bot::get();
-        matchClickTiming(PlayLayer::get() && (bot.mode != Mode::Idle || bot.finder.active));
+        matchClickTiming(bot.cbfSteps && PlayLayer::get() && (bot.mode != Mode::Idle || bot.finder.active));
         if (bot.speedhack && PlayLayer::get() && !PlayLayer::get()->m_isPaused) {
             bot.assisted = true;
             dt *= bot.speed;

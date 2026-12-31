@@ -178,7 +178,7 @@ namespace {
         sync("button-edge", b.buttonEdge, save); sync("button-height", b.buttonHeight, save);
         sync("accent", b.accent, save); sync("buttons", b.buttons, save);
         sync("finder-backstep", f.backstep, save); sync("finder-precision", f.interval, save);
-        sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-level-view", f.levelView, save); sync("finder-budget-2", f.budget, save);
+        sync("cbf-steps", b.cbfSteps, save); sync("follow", b.follow, save); sync("finder-fast", f.fast, save); sync("finder-level-view", f.levelView, save); sync("finder-budget-2", f.budget, save);
     }
 
     ccColor4F toFloat(ccColor4B c, float alpha) {
@@ -208,7 +208,7 @@ namespace {
         auto edge = toFloat(accent(), edged ? alpha * .85f : 0.f);
         draw->drawPolygon(points, 6, toFloat(color, alpha), edged ? .5f : 0.f, edge);
         if (edged) {
-            auto glow = toFloat(accent(), alpha * .16f);
+            auto glow = toFloat(accent(), alpha * .08f);
             for (int i = 0; i < 6; i++) draw->drawSegment(points[i], points[(i + 1) % 6], 1.8f, glow);
         }
         return node;
@@ -438,6 +438,8 @@ public:
 };
 
 // ---------- menu window ----------
+namespace { void redrawOverlay(); }
+
 class BotMenu : public geode::Popup {
     CCNode* m_page = nullptr;
     CCMenu* m_menu = nullptr;
@@ -456,9 +458,11 @@ class BotMenu : public geode::Popup {
     std::string m_find, m_findTyped;     // menu wide search
 
     bool init() {
+        m_noElasticity = true; // the opening animation would undo the scale
         if (!Popup::init(440.f, 310.f, "square02b_001.png")) return false;
         m_bgSprite->setOpacity(248);
-        m_mainLayer->addChild(label("S I D E B O T", 110, 292, .45f), 1);
+        m_mainLayer->setScale(.78f);
+        m_mainLayer->addChild(label("S I D E B O T", 110, 295, .45f), 1);
         this->rebuild();
         return true;
     }
@@ -470,15 +474,24 @@ class BotMenu : public geode::Popup {
     // runs fn, then redraws next frame so we don't delete the button being clicked
     geode::Function<void()> wrap(geode::Function<void()> fn) {
         return [this, fn = std::move(fn)]() mutable {
+            auto& bot = Bot::get();
+            int edge = bot.buttonEdge, height = bot.buttonHeight;
             fn();
-            Bot::get().revision++;
+            if (edge != bot.buttonEdge || height != bot.buttonHeight) {
+                for (int i = 0; i < KEY_ACTIONS; i++) { // forget dragged positions
+                    Mod::get()->setSavedValue<double>(savedName("pos-x", i), -1.0);
+                    Mod::get()->setSavedValue<double>(savedName("pos-y", i), -1.0);
+                }
+            }
+            bot.revision++;
             syncSettings(true);
+            redrawOverlay();
             queueInMainThread([self = Ref(this)] { if (self->getParent()) self->rebuild(); });
         };
     }
 
     void add(char const* title, bool active, float x, float y, float w, geode::Function<void()> fn) {
-        auto btn = button(title, active, w, 28, 255, wrap(std::move(fn)));
+        auto btn = button(title, active, w, w <= 30 ? 21 : 28, 255, wrap(std::move(fn)));
         btn->setPosition({ x, y });
         m_menu->addChild(btn);
     }
@@ -617,17 +630,22 @@ class BotMenu : public geode::Popup {
         std::erase_if(files, [&](std::string const& file) {
             return lower(file).find(lower(m_macroQuery)) == std::string::npos;
         });
-        int pages = std::max<int>(1, (files.size() + 3) / 4);
+        int pages = std::max<int>(1, (files.size() + 2) / 3);
         if (files.empty()) text(m_macroQuery.empty() ? "No saved macros yet" : "No macro matches that", 271, 120, .3f);
         m_listPage = std::clamp(m_listPage, 0, pages - 1);
-        for (int i = 0; i < 4 && m_listPage * 4 + i < (int)files.size(); i++) {
-            auto file = files[m_listPage * 4 + i];
+        for (int i = 0; i < 3 && m_listPage * 3 + i < (int)files.size(); i++) {
+            auto file = files[m_listPage * 3 + i];
             add(file.c_str(), file == bot.name, 271, 163.f - i * 31.f, 290, [this, file] {
                 m_selected = m_rename = file;
                 m_confirmDelete = false;
                 m_view = 1;
             });
         }
+        auto& settings = Bot::get();
+        bool hasCbf = Loader::get()->getLoadedMod("syzzi.click_between_frames") != nullptr;
+        toggle(hasCbf ? "CBF: Click on Steps" : "CBF steps (CBF not installed)", settings.cbfSteps, 2, 70,
+            [&settings] { settings.cbfSteps = !settings.cbfSteps; });
+        text("CBS: turn it off in the game's settings for macros", 271, 51, .22f);
         pager(m_listPage, pages, 34);
     }
 
@@ -740,13 +758,13 @@ class BotMenu : public geode::Popup {
         struct Item { char const* name; int page; };
         static constexpr Item ITEMS[] = {
             { "Record", 0 }, { "Play", 0 }, { "Frame Fixes", 0 }, { "Maintain Gravity", 0 },
-            { "Frame Advance", 0 }, { "Follow (2 Player)", 0 }, { "Speedhack", 0 },
+            { "Frame Advance", 0 }, { "CBF / CBS", 1 }, { "Follow (2 Player)", 0 }, { "Speedhack", 0 },
             { "Macros", 1 }, { "Pathfinder", 7 }, { "Fast Restart", 7 }, { "Show Level", 7 }, { "Search time", 7 },
             { "Backstep", 7 }, { "Precision", 7 }, { "Noclip", 2 }, { "Autoclicker", 2 },
             { "Straight Fly", 2 }, { "Auto Swift", 2 }, { "Extra Clicks", 2 }, { "Flip on Death", 2 },
             { "Show Hitboxes", 2 }, { "Hitbox Trail", 2 }, { "Show Trajectory", 2 },
             { "No Death Effect", 2 }, { "Orbs", 2 }, { "Theme", 3 }, { "Button size", 4 },
-            { "Visuals", 5 }, { "Mobile Keys", 9 }, { "Move Buttons", 9 },
+            { "Effects", 5 }, { "Mobile Keys", 9 }, { "Move Buttons", 9 },
 #ifdef GEODE_IS_DESKTOP
             { "Keybinds", 6 },
 #endif
@@ -825,7 +843,7 @@ class BotMenu : public geode::Popup {
             add("Search", false, 351, 230, 60, [this] { m_query = m_typed; m_utilPage = 0; });
             add("X", false, 405, 230, 28, [this] { m_typed.clear(); m_query.clear(); m_utilPage = 0; });
 
-            add("Tools", !m_orbs, 196, 201, 140, [this] { m_orbs = false; m_utilPage = 0; });
+            add("General", !m_orbs, 196, 201, 140, [this] { m_orbs = false; m_utilPage = 0; });
             add("Orbs", m_orbs, 346, 201, 140, [this] { m_orbs = true; m_utilPage = 0; });
         }
 
@@ -994,7 +1012,7 @@ class BotMenu : public geode::Popup {
             m_page->addChild(frame, -3);
 
             auto lines = canvas();
-            auto faint = toFloat(accent(), .07f);
+            auto faint = toFloat(accent(), .045f);
             for (float x = 20; x < 440; x += 20) lines->drawSegment({ x, 6 }, { x, 250 }, .3f, faint);
             for (float y = 20; y < 250; y += 20) lines->drawSegment({ 6, y }, { 434, y }, .3f, faint);
             auto bright = toFloat(accent(), 1.f);
@@ -1020,34 +1038,40 @@ class BotMenu : public geode::Popup {
         // entry name, page it opens, one line on what it is for
         struct Entry { char const* name; int page; char const* about; };
         static constexpr Entry ENTRIES[] = {
-            { "Home", 0, "Record, play and practise" },
-            { "Macros", 1, "Save, load and edit your runs" },
+            { "Macros", 0, "" },
             { "Pathfinder", 7, "Let the bot find a way through" },
-            { "Tools", 2, "Noclip, autoclicker, flying and more" },
-            { "Look", 3, "" },
+            { "Utils", 2, "Noclip, autoclicker, flying and more" },
+            { "Visuals", 5, "" },
             { "Mobile Keys", 9, "Tap to add or remove a side button" },
             { "Keys", 6, "Give any action its own key" },
         };
 #ifdef GEODE_IS_DESKTOP
-        int entryCount = 7;
-#else
         int entryCount = 6;
+#else
+        int entryCount = 5;
 #endif
         bool look = m_tab >= 3 && m_tab <= 5;
-        auto open = [this](int page) { m_tab = page; m_utilPage = 0; m_typed.clear(); m_query.clear(); g_waiting = -1; };
+        auto open = [this](int page) { m_tab = page; m_view = 0; m_utilPage = 0; m_typed.clear(); m_query.clear(); g_waiting = -1; };
         for (int i = 0; i < entryCount; i++) {
             auto const& entry = ENTRIES[i];
-            bool active = entry.page == m_tab || (look && entry.page == 3);
+            bool macros = m_tab <= 1;
+            bool active = entry.page == m_tab || (look && entry.page == 5) || (macros && entry.page == 0);
             int page = entry.page;
             auto tab = button(entry.name, active, 88, 28, 255, wrap([open, page] { open(page); }));
             tab->setPosition({ 58.f, 229.f - i * 31.f });
             m_menu->addChild(tab);
-            if (active && !look) text(entry.about, 271, 267, .28f);
+            if (active && !look && !macros) text(entry.about, 271, 267, .28f);
+        }
+        if (m_tab <= 1) {
+            add("Record", m_tab == 0, 221.f, 265, 94, [open] { open(0); });
+            add("Saved", m_tab == 1, 321.f, 265, 94, [open] { open(1); });
         }
         if (look) {
-            char const* names[] = { "Theme", "Buttons", "Visuals" };
+            char const* names[] = { "Effects", "Theme", "Buttons" };
+            int const pages[] = { 5, 3, 4 };
             for (int i = 0; i < 3; i++) {
-                add(names[i], m_tab == 3 + i, 171.f + i * 100.f, 267, 94, [open, i] { open(3 + i); });
+                int page = pages[i];
+                add(names[i], m_tab == page, 171.f + i * 100.f, 265, 94, [open, page] { open(page); });
             }
         }
         bar(271, 8, 320, 13, panel());
@@ -1056,9 +1080,9 @@ class BotMenu : public geode::Popup {
         find->setString(m_findTyped);
         find->setCallback([this](std::string const& s) { m_findTyped = s; });
         find->setScale(.75f);
-        find->setPosition({ 290, 292 });
+        find->setPosition({ 290, 295 });
         m_page->addChild(find);
-        add("Search", false, 398, 292, 56, [this] {
+        add("Search", false, 398, 295, 56, [this] {
             if (m_findTyped.empty()) return;
             m_find = m_findTyped;
             m_findPage = 0;
@@ -1521,6 +1545,12 @@ public:
     // the pause menu sits above us, so stop taking touches while it is open
     void disableButtons() { m_menu->setEnabled(false); }
 
+    // the game is paused under the menu, so redraw by hand
+    void applyNow() {
+        this->refresh(0);
+        m_menu->setEnabled(false);
+    }
+
     void toggleHold() {
         m_holding = !m_holding;
         // counts as a real press so it survives respawns and recording
@@ -1565,6 +1595,10 @@ namespace {
     BotOverlay* currentOverlay() {
         auto pl = PlayLayer::get();
         return pl && pl->m_uiLayer ? pl->m_uiLayer->getChildByType<BotOverlay>(0) : nullptr;
+    }
+
+    void redrawOverlay() {
+        if (auto overlay = currentOverlay()) overlay->applyNow();
     }
 
     void runBotAction(int action) {

@@ -72,6 +72,7 @@ struct Bot {
     bool noclip = false;
     bool stepper = false;
     bool autoclicker = false;
+    bool cbfSteps = true;       // switch CBF to Click on Steps while the bot works
     bool follow = false;        // 2 player: the player behind repeats inputs at the same spot
     bool speedhack = false;
     bool flipSwift = false;     // respawn with a press + instant release
